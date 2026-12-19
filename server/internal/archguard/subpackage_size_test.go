@@ -19,9 +19,10 @@ import (
 // stops an extracted subpackage from silently growing into a second multi-thousand-line
 // root package. Every *single* production package (one directory, counting only the
 // non-test *.go files directly in it, never its nested subpackages) under
-// internal/assistant, internal/hub and internal/node is held to a high-ROI default cap.
-// The three root packages themselves are excluded: they are already held by
-// TestAssistantRootOnlyShrinks and TestRootPackageSizeOnlyShrinks.
+// internal/assistant, internal/hub, internal/node and internal/agentexec is held to a
+// high-ROI default cap. The root packages themselves are excluded: the assistant/node
+// roots are already held by TestAssistantRootOnlyShrinks and TestRootPackageSizeOnlyShrinks,
+// and internal/agentexec's root is far below the cap.
 //
 // The cap sits just above the measured P98 of the 528 non-root packages on origin/main
 // (about 20 files / 5,420 lines; P95 was about 12 files / 3,000 lines), so healthy
@@ -31,6 +32,12 @@ import (
 // only shrink, a package may not grow above the merge base, and once it is within the
 // default cap its row must be removed (it drops off the baseline). No new package may be
 // added to the grandfather list.
+//
+// internal/agentexec joined the guard later (#33387 W9-0): its two already-over-cap
+// packages (cursor and termhost/orcahost) are registered once under the per-root
+// adoption rule below. That takeover is self-closing: it applies only while the merge-base
+// baseline has no row under the adopted root, so after it lands every further agentexec
+// row is refused exactly like the older roots'.
 const (
 	subpackageSizeBaseline = "subpackage_size.txt"
 	// subpackageMaxFiles is the default production-file cap for one package directory.
@@ -42,7 +49,44 @@ const (
 	subpackageSizeUpdate = "SUBPACKAGE_SIZE_UPDATE"
 )
 
-var subpackageSizeRoots = []string{"internal/assistant", "internal/hub", "internal/node"}
+var subpackageSizeRoots = []string{"internal/assistant", "internal/hub", "internal/node", "internal/agentexec"}
+
+// subpackageSizeAdoptedRoots lists roots the single-package cap was extended to after
+// the grandfather list first landed. A root here may register its already-over-cap
+// packages once, in the change that adds the root, provided the merge-base baseline has
+// no row under that root yet (subpackageSizeAdoptionAllowed). The exception closes by
+// itself once the adoption merges: the next merge base carries those rows, so a later
+// new row under the root is refused by the ordinary no-new-grandfather rule. Roots that
+// were guarded from the start (assistant/hub/node) are never listed, so their absolute
+// "no new row, no raise" checks are unchanged even when a root currently has no row
+// (internal/hub has none today).
+var subpackageSizeAdoptedRoots = []string{"internal/agentexec"}
+
+// subpackageSizeRootOf returns the guarded root a package path sits under.
+func subpackageSizeRootOf(pkg string) (string, bool) {
+	for _, root := range subpackageSizeRoots {
+		if pkg == root || strings.HasPrefix(pkg, root+"/") {
+			return root, true
+		}
+	}
+	return "", false
+}
+
+// subpackageSizeAdoptionAllowed reports whether a row absent at the merge base is the
+// one-time takeover registration of a newly adopted root. It requires the root to be
+// explicitly adopted and the base baseline to contain no row under that root at all.
+func subpackageSizeAdoptionAllowed(row subpackageSizeRow, baseRows map[string]subpackageSizeRow) bool {
+	root, ok := subpackageSizeRootOf(row.pkg)
+	if !ok || !slices.Contains(subpackageSizeAdoptedRoots, root) {
+		return false
+	}
+	for basePkg := range baseRows {
+		if baseRoot, ok := subpackageSizeRootOf(basePkg); ok && baseRoot == root {
+			return false
+		}
+	}
+	return true
+}
 
 // subpackageSize is one single package directory's direct production size.
 type subpackageSize struct {
@@ -224,6 +268,12 @@ func subpackageSizeFindings(measured []subpackageSize, rows []subpackageSizeRow,
 		if baseRows != nil {
 			baseRow, existed := baseRows[row.pkg]
 			if !existed {
+				if subpackageSizeAdoptionAllowed(row, baseRows) {
+					// One-time takeover of a root the cap is newly extended to: its
+					// already-over-cap packages are registered at their measured size.
+					// The allowance is closed for every later merge base.
+					continue
+				}
 				findings = append(findings, fmt.Sprintf(
 					"RULE subpackage-size %s is a new grandfather row: the baseline is the one-time list of packages already "+
 						"over the cap; no new package may be added to it, so split or shrink the package instead (#34788)",
@@ -272,12 +322,14 @@ func packageSizeAtBase(t *testing.T, mergeBase, pkg string) (files, lines int) {
 
 // subpackageSizeBaselineHeader is the English header written above the rows.
 func subpackageSizeBaselineHeader() string {
-	return "# Single-package size cap grandfather list for internal/{assistant,hub,node} (#34788).\n" +
+	return "# Single-package size cap grandfather list for internal/{assistant,hub,node,agentexec} (#34788, #33387 W9-0).\n" +
 		"# Each row is \"<package> <production_go_files> <production_go_lines>\" and is the frozen\n" +
 		"# ceiling for a package already over the default cap (25 files / 6000 lines) when the guard\n" +
-		"# landed. Rows only shrink; a package that reaches the cap drops off this list. Update mode\n" +
-		"# tightens existing rows to measured counts, never raises them and never adds a package;\n" +
-		"# a genuinely new over-cap package must be split or converged, not grandfathered. Tighten with:\n" +
+		"# landed, or when its root was first brought under the cap. Rows only shrink; a package that\n" +
+		"# reaches the cap drops off this list. Update mode tightens existing rows to measured counts,\n" +
+		"# never raises them and never adds a package; a genuinely new over-cap package must be split\n" +
+		"# or converged, not grandfathered. The agentexec rows are the one-time first takeover of that\n" +
+		"# root; no further agentexec row may be added. Tighten with:\n" +
 		"# SUBPACKAGE_SIZE_UPDATE=1 go test -count=1 -run '^TestSubpackageSizeCapOnlyShrinks$' ./internal/archguard/\n"
 }
 
@@ -423,6 +475,14 @@ func TestSubpackageSizePlanted(t *testing.T) {
 		"internal/assistant/big/nested/c.go":   {Data: []byte("package nested\n")},
 		"internal/assistant/root.go":           {Data: []byte("package assistant\n")},
 		"internal/hub/small/h.go":              {Data: []byte("package small\n")},
+		// internal/agentexec is guarded too (#33387 W9-0): its root package is excluded,
+		// while a direct child and that child's nested package are counted independently.
+		"internal/agentexec/root.go":                         {Data: []byte("package agentexec\n")},
+		"internal/agentexec/cursor/a.go":                     {Data: []byte("package cursor\n")},
+		"internal/agentexec/cursor/b.go":                     {Data: []byte("package cursor\n")},
+		"internal/agentexec/cursor/nested/c.go":              {Data: []byte("package nested\n")},
+		"internal/agentexec/termhost/orcahost/h.go":          {Data: []byte("package orcahost\n")},
+		"internal/agentexec/termhost/orcahost/testdata/x.go": {Data: []byte("package testdata\n")},
 	}
 	sizes := scanSubpackageSizes(t, tree)
 	byPkg := map[string]subpackageSize{}
@@ -442,16 +502,34 @@ func TestSubpackageSizePlanted(t *testing.T) {
 	if _, ok := byPkg["internal/assistant/big/testdata"]; ok {
 		t.Error("testdata must not be scanned as a package")
 	}
+	// The agentexec root is excluded like the other roots; its children and nested
+	// packages are each measured on their own directory.
+	if ag := byPkg["internal/agentexec/cursor"]; ag.files != 2 || ag.lines != 2 {
+		t.Errorf("agentexec/cursor counted %d files/%d lines, want 2/2 (direct prod only)", ag.files, ag.lines)
+	}
+	if nested := byPkg["internal/agentexec/cursor/nested"]; nested.files != 1 || nested.lines != 1 {
+		t.Errorf("agentexec/cursor/nested counted %+v, want 1/1", nested)
+	}
+	if _, ok := byPkg["internal/agentexec"]; ok {
+		t.Error("the agentexec root package must be excluded from the subpackage size scan")
+	}
+	if _, ok := byPkg["internal/agentexec/termhost/orcahost/testdata"]; ok {
+		t.Error("agentexec testdata must not be scanned as a package")
+	}
 
 	// Parser validation.
 	if rows, problems := parseSubpackageSize("internal/assistant/launch 9 6494\n"); len(problems) != 0 || len(rows) != 1 {
 		t.Fatalf("valid row failed: rows=%v problems=%v", rows, problems)
+	}
+	if rows, problems := parseSubpackageSize("internal/agentexec/cursor 26 7846\n"); len(problems) != 0 || len(rows) != 1 {
+		t.Fatalf("valid agentexec row failed: rows=%v problems=%v", rows, problems)
 	}
 	for _, bad := range []string{
 		"internal/assistant/launch 9",                                        // missing lines
 		"internal/assistant/launch x 10",                                     // non-integer files
 		"internal/assistant/launch 0 10",                                     // non-positive
 		"internal/assistant 10 100",                                          // root package
+		"internal/agentexec 10 100",                                          // agentexec root package
 		"internal/other/x 10 100",                                            // outside the guarded roots
 		"internal/assistant/launch 9 6494\ninternal/assistant/launch 8 6000", // duplicate
 		"internal/hub/z 1 1\ninternal/assistant/a 1 1",                       // unsorted
@@ -533,6 +611,66 @@ func TestSubpackageSizePlanted(t *testing.T) {
 	if f := subpackageSizeFindings(nil, rows, nil, nil, false); len(f) != 1 ||
 		!strings.Contains(f[0], "still lists internal/assistant/old") {
 		t.Fatalf("missing package row must be flagged, got %q", f)
+	}
+
+	// --- internal/agentexec: one-time root adoption, cap and no-rebound (#33387 W9-0) ---
+	// A brand-new agentexec package over either cap is blocked even without a row.
+	agNewFiles := []subpackageSize{over("internal/agentexec/foo", subpackageMaxFiles+1, 100)}
+	if f := subpackageSizeFindings(agNewFiles, nil, nil, nil, false); len(f) != 1 ||
+		!strings.Contains(f[0], "above the cap 25 files / 6000 lines") {
+		t.Fatalf("new over-file agentexec package must be blocked, got %q", f)
+	}
+	agNewLines := []subpackageSize{over("internal/agentexec/foo", 5, subpackageMaxLines+1)}
+	if f := subpackageSizeFindings(agNewLines, nil, nil, nil, false); len(f) != 1 ||
+		!strings.Contains(f[0], "above the cap") {
+		t.Fatalf("new over-line agentexec package must be blocked, got %q", f)
+	}
+
+	// The two packages already over the cap are the one-time takeover rows, registered
+	// at their measured counts. With an empty agentexec baseline at the merge base the
+	// adoption is allowed and the measured packages pass.
+	agRows := []subpackageSizeRow{
+		row("internal/agentexec/cursor", 26, 7846),
+		row("internal/agentexec/termhost/orcahost", 26, 6840),
+	}
+	agMeasured := []subpackageSize{
+		over("internal/agentexec/cursor", 26, 7846),
+		over("internal/agentexec/termhost/orcahost", 26, 6840),
+	}
+	if f := subpackageSizeFindings(agMeasured, agRows, map[string]subpackageSizeRow{}, nil, true); len(f) != 0 {
+		t.Fatalf("one-time agentexec takeover rows must pass with no agentexec base row, got %q", f)
+	}
+
+	// Adoption is self-closing: once the base already carries an agentexec row, a further
+	// new agentexec package is a forbidden new grandfather entry.
+	closedBase := map[string]subpackageSizeRow{
+		"internal/agentexec/cursor": row("internal/agentexec/cursor", 26, 7846),
+	}
+	thirdRow := []subpackageSizeRow{row("internal/agentexec/newfat", 26, 7000)}
+	thirdMeasured := []subpackageSize{over("internal/agentexec/newfat", 26, 7000)}
+	if f := subpackageSizeFindings(thirdMeasured, thirdRow, closedBase, nil, true); !slices.ContainsFunc(f, func(s string) bool { return strings.Contains(s, "new grandfather row") }) {
+		t.Fatalf("a further agentexec row after adoption must be refused, got %q", f)
+	}
+
+	// The adopted packages still cannot rebound: growth above the frozen row and above
+	// the merge-base measurement is blocked on both gates.
+	agGrown := []subpackageSize{over("internal/agentexec/cursor", 27, 7846)}
+	agBaseSizes := map[string]subpackageSize{
+		"internal/agentexec/cursor": over("internal/agentexec/cursor", 26, 7846),
+	}
+	agFindings := subpackageSizeFindings(agGrown, agRows[:1], closedBase, agBaseSizes, true)
+	agJoined := strings.Join(agFindings, "\n")
+	if !strings.Contains(agJoined, "above its frozen baseline 26 files / 7846 lines") ||
+		!strings.Contains(agJoined, "above its 26 files / 7846 lines at the merge base") {
+		t.Fatalf("agentexec cursor rebound must trip the frozen-row and merge-base gates, got %q", agFindings)
+	}
+
+	// Existing roots keep the absolute rule: a new hub row is refused even though hub
+	// has no grandfather row at the base today (it is not an adopted root).
+	hubRow := []subpackageSizeRow{row("internal/hub/newfat", 26, 7000)}
+	hubMeasured := []subpackageSize{over("internal/hub/newfat", 26, 7000)}
+	if f := subpackageSizeFindings(hubMeasured, hubRow, map[string]subpackageSizeRow{}, nil, true); !slices.ContainsFunc(f, func(s string) bool { return strings.Contains(s, "new grandfather row") }) {
+		t.Fatalf("a new hub row must still be refused (hub is not adopted), got %q", f)
 	}
 }
 

@@ -156,6 +156,11 @@ func (w *Writers) PhotoAdd(rawID string, u PhotoUpload, queue bool) (Photo, bool
 }
 func (w *Writers) Photos(rawID string) ([]Photo, int64, error) { return w.engine().Photos(rawID) }
 func (w *Writers) PhotosRev(rawID string) int64                { return w.engine().PhotosRev(rawID) }
+
+// PhotoTexts are the words of recording rawID's listed photos, oldest first.
+// The engine reads the photos book through KBDoc ReadBook; the nil/empty
+// semantics match the historical MeetingStore.PhotoTexts.
+func (w *Writers) PhotoTexts(rawID string) []PhotoText { return w.engine().PhotoTexts(rawID) }
 func (w *Writers) PhotoDelete(rawID string, n int) (bool, error) {
 	return w.engine().PhotoDelete(rawID, n)
 }

@@ -52,7 +52,7 @@ func (s *Service) KeepStart(ctx context.Context, root, from, machine, method str
 	key := map[bool]string{true: "new_session_id", false: "session_id"}[method == assistantwire.DeviceAssistantSend]
 	id, _ := p[key].(string)
 	if id == "" {
-		id = s.host.NewSessionID()
+		id = s.nextSessionID()
 		p[key] = id
 	}
 	if root == Unsure {

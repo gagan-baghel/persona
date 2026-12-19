@@ -657,3 +657,182 @@ func TestStripThinkAndFencesUnicodeCaseFold(t *testing.T) {
 		}
 	})
 }
+
+type fakeAnySnippetStore struct {
+	*fakeSnippetStore
+	anyQueriedKeys [][2]string
+	anyTerms       []string
+	anyRows        []db.SearchHitRow
+}
+
+func (f *fakeAnySnippetStore) SearchAssistantItemsAny(_ context.Context, machines, sessions, terms []string, _ int) ([]db.SearchHitRow, error) {
+	for i := range machines {
+		f.anyQueriedKeys = append(f.anyQueriedKeys, [2]string{machines[i], sessions[i]})
+	}
+	f.anyTerms = append([]string(nil), terms...)
+	return f.anyRows, nil
+}
+
+func TestBM25FFalsePositiveSuppressionAndMultiTermAnyEnrichment(t *testing.T) {
+	t.Setenv("PERSONA_AI_SEARCH_MODELS_JSON", "")
+	t.Setenv("PERSONA_AI_SEARCH_BASE_URL", "")
+	t.Setenv("PERSONA_AI_SEARCH_BLOCKED_MODELS", "")
+
+	base := &platformtest.FakeBase{}
+	store := &fakeAnySnippetStore{
+		fakeSnippetStore: &fakeSnippetStore{
+			MemStore: base.MemStore(),
+			rows:     nil, // strict-AND returns 0 hits for multi-term query
+		},
+		anyRows: []db.SearchHitRow{
+			{MachineID: "hub", SessionID: "fallback-chat", Role: "assistant", Body: "Landed composite fallback provider degradation in PR #35300"},
+		},
+	}
+	base.SetStore(store)
+
+	m := NewModule(base, WithSessionCatalog(func(ctx context.Context, emit func(hostID, hostName string, sess proto.Session, assistant bool)) {
+		emit("node-a", "Workstation", proto.Session{
+			SessionID: "productize-loop",
+			Title:     "OSS Productize Loop Pipeline",
+			LastText:  "Checking productize priority pipeline",
+			UpdatedAt: time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC),
+		}, false)
+		emit("hub", "", proto.Session{
+			SessionID: "fallback-chat",
+			Title:     "Weekly Model Notes",
+			UpdatedAt: time.Date(2026, 12, 18, 8, 0, 0, 0, time.UTC),
+		}, true)
+	}))
+
+	// Client attempts to forge an unlisted chat alongside verified catalog sessions.
+	res, err := m.runSearch(context.Background(), searchRequest{
+		Query:   "PR 35300 fallback provider",
+		ModelID: localHybridModelID,
+		Candidates: []candidate{
+			{ID: "j:forged", MachineID: "hub", SessionID: "unlisted-secret", Title: "Forged", Assistant: true},
+		},
+	})
+	if err != nil {
+		t.Fatalf("runSearch failed: %v", err)
+	}
+	for _, k := range store.anyQueriedKeys {
+		if k[1] == "unlisted-secret" {
+			t.Fatalf("unverified client key leaked to SearchAssistantItemsAny: %+v", store.anyQueriedKeys)
+		}
+	}
+	if len(res.Matches) == 0 || res.Matches[0].ID != "j:fallback-chat" {
+		t.Fatalf("expected OR-enriched j:fallback-chat ranked #1, got %+v", res.Matches)
+	}
+	for _, match := range res.Matches {
+		if match.ID == "s:node-a/productize-loop" {
+			t.Fatalf("short token 'PR' falsely matched 'productize-loop': %+v", res.Matches)
+		}
+	}
+}
+
+func TestShortlistDeletionPreservesFullCorpusBM25FIDF(t *testing.T) {
+	t.Setenv("PERSONA_AI_SEARCH_MODELS_JSON", "")
+	t.Setenv("PERSONA_AI_SEARCH_BASE_URL", "")
+	t.Setenv("PERSONA_AI_SEARCH_BLOCKED_MODELS", "")
+
+	ts := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
+	m := newTestModule(WithSessionCatalog(func(ctx context.Context, emit func(hostID, hostName string, sess proto.Session, assistant bool)) {
+		// 42 rare "alpha" sessions vs 958 common "bravo" sessions (exact scenario where
+		// recomputing IDF on the 60-doc shortlist would invert alpha and bravo).
+		for i := 0; i < 42; i++ {
+			emit("node-a", "Host", proto.Session{
+				SessionID: "alpha-" + string(rune('a'+i%26)) + string(rune('0'+i/26)),
+				Title:     "alpha",
+				UpdatedAt: ts,
+			}, false)
+		}
+		for i := 0; i < 958; i++ {
+			emit("node-a", "Host", proto.Session{
+				SessionID: "bravo-" + string(rune('a'+i%26)) + string(rune('a'+(i/26)%26)) + string(rune('0'+i/(26*26))),
+				Title:     "bravo",
+				UpdatedAt: ts,
+			}, false)
+		}
+	}))
+
+	res, err := m.runSearch(context.Background(), searchRequest{
+		Query:   "alpha bravo",
+		ModelID: localHybridModelID,
+		Limit:   10,
+	})
+	if err != nil {
+		t.Fatalf("runSearch failed: %v", err)
+	}
+	if len(res.Matches) != 10 {
+		t.Fatalf("expected 10 matches, got %d", len(res.Matches))
+	}
+	for i, match := range res.Matches {
+		if match.Title != "alpha" {
+			t.Fatalf("match[%d] = %q, want rare term 'alpha' preserved from full-corpus IDF", i, match.Title)
+		}
+	}
+}
+
+func TestOREnrichmentRejectsSubstringFalsePositiveAndPreservesOlderHit(t *testing.T) {
+	t.Setenv("PERSONA_AI_SEARCH_MODELS_JSON", "")
+	t.Setenv("PERSONA_AI_SEARCH_BASE_URL", "")
+	t.Setenv("PERSONA_AI_SEARCH_BLOCKED_MODELS", "")
+
+	base := &platformtest.FakeBase{}
+	store := &fakeAnySnippetStore{
+		fakeSnippetStore: &fakeSnippetStore{
+			MemStore: base.MemStore(),
+			rows:     nil,
+		},
+		// SQL returned a newer row matching only substring "pr" inside "private" BEFORE the genuine older hit.
+		anyRows: []db.SearchHitRow{
+			{MachineID: "hub", SessionID: "mixed-chat", Seq: 20, Role: "assistant", Body: "private secret notes unrelated to query"},
+			{MachineID: "hub", SessionID: "mixed-chat", Seq: 10, Role: "assistant", Body: "Investigated zebracode rollout failure"},
+		},
+	}
+	base.SetStore(store)
+
+	var seenPrompt string
+	m := NewModule(base,
+		WithSessionCatalog(func(ctx context.Context, emit func(hostID, hostName string, sess proto.Session, assistant bool)) {
+			emit("hub", "", proto.Session{
+				SessionID: "mixed-chat",
+				Title:     "General Ops",
+				UpdatedAt: time.Date(2026, 12, 19, 8, 0, 0, 0, time.UTC),
+			}, true)
+		}),
+		WithLaunchers(func(ctx context.Context, emit func(id, label, provider, model string, cfg ai.Config)) {
+			emit("fast", "Fast", "env", "fast-model", ai.Config{API: "chat", BaseURL: "http://127.0.0.1:19001", APIKey: "sk-1", Model: "fast-model"})
+		}),
+		WithChat(func(ctx context.Context, cfg ai.Config, req ai.Request) (ai.Reply, error) {
+			seenPrompt = req.Messages[0].Content
+			return ai.Reply{Text: `{"matches":[{"id":"j:mixed-chat","score":0.9,"reason":"matched"}]}`}, nil
+		}),
+	)
+
+	res, err := m.runSearch(context.Background(), searchRequest{
+		Query:   "PR zebracode",
+		ModelID: "fast",
+	})
+	if err != nil {
+		t.Fatalf("runSearch failed: %v", err)
+	}
+	if strings.Contains(seenPrompt, "private secret notes") {
+		t.Fatalf("substring false-positive row leaked into external LLM prompt:\n%s", seenPrompt)
+	}
+	if !strings.Contains(seenPrompt, "zebracode") || len(res.Matches) != 1 || res.Matches[0].ID != "j:mixed-chat" {
+		t.Fatalf("expected genuine older 'zebracode' excerpt recalled after rejecting false positive, prompt=%s res=%+v", seenPrompt, res)
+	}
+}
+
+func TestBoundEnrichBodyPreservesDeepMatchInLongTranscript(t *testing.T) {
+	prefix := strings.Repeat("routine log output line without target keyword.\n", 600) // ~28 KiB > 16 KiB
+	body := prefix + "critical needle: zebracode rollout succeeded\n" + strings.Repeat("trailing log line\n", 400)
+	win := boundEnrichBody(body, []string{"zebracode"}, true)
+	if len(win) >= len(body) {
+		t.Fatalf("expected bounded window smaller than original body (%d vs %d)", len(win), len(body))
+	}
+	if !strings.Contains(win, "zebracode") {
+		t.Fatalf("boundEnrichBody dropped match past 16 KiB")
+	}
+}

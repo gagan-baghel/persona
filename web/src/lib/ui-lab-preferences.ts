@@ -1,5 +1,5 @@
 import { useCallback, useSyncExternalStore } from "react";
-import { localUILabChoice, uiLabStorageKey as key, type UILabId } from "./labs-catalog";
+import { channelChoice, localUILabChoice, uiLabStorageKey as key, type UILabId } from "./labs-catalog";
 import { sameManager, shownManager } from "./manager-choice";
 import { getState, subscribe, useStore } from "./store";
 
@@ -29,19 +29,21 @@ export function subscribeLocalUILab(id: UILabId, changed: () => void) {
   };
 }
 
+// A choice saved on the manager wins, then this browser's own, then the manager's feature channel.
 export function useUILab(id: UILabId, manager?: string) {
   const saved = useStore(({ assistant }) => sameManager(assistant?.manager, manager) ? assistant?.[id] : undefined);
+  const channel = useStore(({ assistant }) => sameManager(assistant?.manager, manager) ? channelChoice(assistant, id) : undefined);
   const subscribe = useCallback((changed: () => void) => subscribeLocalUILab(id, changed), [id]);
-  const local = useSyncExternalStore(subscribe, () => localUILabChoice(id) ?? false, () => false);
-  return saved ?? local;
+  const local = useSyncExternalStore(subscribe, () => localUILabChoice(id), () => null);
+  return saved ?? local ?? channel ?? false;
 }
 
 // Some features read their preference outside React, including sidebar navigation.
 export function uiLabPreference(id: UILabId) {
   const read = () => {
     const { assistant } = getState();
-    const saved = sameManager(assistant?.manager, shownManager()) ? assistant?.[id] : undefined;
-    return saved ?? localUILabChoice(id) ?? false;
+    const shown = sameManager(assistant?.manager, shownManager());
+    return (shown ? assistant?.[id] : undefined) ?? localUILabChoice(id) ?? (shown ? channelChoice(assistant, id) : undefined) ?? false;
   };
   return {
     read,

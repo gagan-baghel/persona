@@ -29,6 +29,15 @@ class ConnectorSignInModelTest {
         override suspend fun connectorLogout(id: String) { loggedOut = true }
     }
 
+    @Test fun everyReturnedFieldIsRequired() {
+        val prompt = BindPrompt(fields = listOf(BindField("id", "ID"), BindField("secret", "Secret", secret = true)))
+        assertFalse(BindState(BindPrompt()).canSubmit)
+        assertFalse(BindState(prompt, mapOf("id" to "client")).canSubmit)
+        assertFalse(BindState(prompt, mapOf("id" to "client", "secret" to "  ")).canSubmit)
+        assertTrue(BindState(prompt, mapOf("id" to "client", "secret" to "value")).canSubmit)
+        assertFalse(BindState(prompt, mapOf("id" to "client", "secret" to "value"), sending = true).canSubmit)
+    }
+
     @Test fun fieldsThenCodeThenDone() = runBlocking {
         val hub = Hub(
             BindPrompt(step = "server", fields = listOf(BindField("server", "Server"), BindField("note", "Note"))),
@@ -41,9 +50,12 @@ class ConnectorSignInModelTest {
         assertEquals("" to emptyMap<String, String>(), hub.steps[0])
         assertFalse(model.state.value.bind.canSubmit)
         model.setValue("server", " https://chat.example.com ")
+        assertFalse(model.state.value.bind.canSubmit)
+        model.setValue("note", " example ")
+        assertTrue(model.state.value.bind.canSubmit)
         assertTrue(model.submit())
-        // Trimmed, and the empty field left out.
-        assertEquals("server" to mapOf("server" to "https://chat.example.com"), hub.steps[1])
+        // All required fields are trimmed before submission.
+        assertEquals("server" to mapOf("server" to "https://chat.example.com", "note" to "example"), hub.steps[1])
         assertTrue(model.state.value.bind.polled)
         var waits = 0
         model.poll { waits++ }

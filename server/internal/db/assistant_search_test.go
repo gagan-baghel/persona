@@ -508,3 +508,79 @@ func TestAssistantSearchCursorPrefixSelfHeal(t *testing.T) {
 		t.Fatalf("staged cursor after self-heal %+v, want prefix %s", stage, prefixes[1])
 	}
 }
+
+func TestSearchAssistantItemsAny(t *testing.T) {
+	ctx := context.Background()
+	d, err := Open(ctx, freshDatabase(t), ManagerSet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	t0 := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
+	mk := func(seq int, role, body string) SearchItemRow {
+		return SearchItemRow{Seq: seq, ItemID: fmt.Sprintf("m%d#0", seq), Role: role, TS: t0.Add(time.Duration(seq) * time.Minute), Body: body, Folded: body}
+	}
+	// chat-both has one older message matching 2 terms and one newer message matching 1 term;
+	// SearchAssistantItemsAny must rank the 2-term hit ahead of the newer 1-term hit.
+	if err := d.PutSearchItems(ctx, "server", "chat-both", "h1", 2, []SearchItemRow{
+		mk(1, "user", "fallback provider degradation chain"),
+		mk(2, "assistant", "routine provider status"),
+	}, false); err != nil {
+		t.Fatal(err)
+	}
+	// chat-cjk matches CJK bigrams split across wording ("可信披露的协议").
+	if err := d.PutSearchItems(ctx, "server", "chat-cjk", "h1", 1, []SearchItemRow{
+		mk(1, "user", "讨论可信披露的协议与边界"),
+	}, false); err != nil {
+		t.Fatal(err)
+	}
+	// chat-other matches only 1 term.
+	if err := d.PutSearchItems(ctx, "server", "chat-other", "h1", 1, []SearchItemRow{
+		mk(1, "assistant", "only provider mentioned here"),
+	}, false); err != nil {
+		t.Fatal(err)
+	}
+
+	// Strict AND fails on "fallback" + "provider" for chat-other, and fails on "可信披露协议" for chat-cjk,
+	// whereas SearchAssistantItemsAny recalls and ranks by distinct term count DESC.
+	rows, err := d.SearchAssistantItemsAny(ctx,
+		[]string{"server", "server", "server"},
+		[]string{"chat-both", "chat-other", "chat-cjk"},
+		[]string{"fallback", "provider", "fallback", ""},
+		1,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 2 {
+		t.Fatalf("SearchAssistantItemsAny len = %d, want 2: %+v", len(rows), rows)
+	}
+	if rows[0].SessionID != "chat-both" || rows[0].Seq != 1 || rows[0].Hits != 2 {
+		t.Fatalf("top hit = %+v, want chat-both seq=1 hits=2", rows[0])
+	}
+	if rows[1].SessionID != "chat-other" || rows[1].Seq != 1 {
+		t.Fatalf("second hit = %+v, want chat-other seq=1", rows[1])
+	}
+
+	// CJK bigram recall finds "可信披露的协议" when searching non-overlapping bigrams.
+	cjkRows, err := d.SearchAssistantItemsAny(ctx,
+		[]string{"server", "server"},
+		[]string{"chat-both", "chat-cjk"},
+		[]string{"可信", "披露", "协议"},
+		1,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cjkRows) != 1 || cjkRows[0].SessionID != "chat-cjk" {
+		t.Fatalf("CJK OR recall = %+v, want chat-cjk", cjkRows)
+	}
+
+	// Edge guards: empty inputs or non-positive perConversation return nil without error.
+	if got, err := d.SearchAssistantItemsAny(ctx, []string{"server"}, []string{"chat-both"}, []string{""}, 1); err != nil || len(got) != 0 {
+		t.Fatalf("empty terms = (%+v, %v), want nil, nil", got, err)
+	}
+	if got, err := d.SearchAssistantItemsAny(ctx, []string{"server"}, []string{"chat-both"}, []string{"fallback"}, 0); err != nil || len(got) != 0 {
+		t.Fatalf("perConversation=0 = (%+v, %v), want nil, nil", got, err)
+	}
+}

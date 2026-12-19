@@ -292,7 +292,7 @@ func SharedLimit(violation *i18n.Message) bool {
 // the task waits, so the queue may re-evaluate it before the normal retry time.
 func ResourceRefusal(key string) bool {
 	switch key {
-	case "assistant-tasks.admission_memory", "assistant-tasks.admission_memory_reserve", "assistant-tasks.admission_slots",
+	case "assistant-tasks.admission_memory", "assistant-tasks.admission_memory_reserve", "assistant-tasks.admission_host_memory", "assistant-tasks.admission_slots",
 		"assistant-tasks.admission_swap", "assistant-tasks.admission_swap_memory",
 		"assistant-tasks.admission_load", FreeDiskKey, FreeDiskUnknownKey:
 		return true

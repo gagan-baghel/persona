@@ -885,9 +885,9 @@ func (s *Service) handNonOwnerCard(ix proto.Interaction) bool {
 			continue // ownership moved during resolution: recompute the reviewer and task binding
 		}
 		now = time.Now()
-		until := ix.ExpiresAt
+		until := ix.ExpiresAt // a question takes the hold below too: askTick never releases a hold ending with the card
 		ownPermission := s.supervisorConversation(ctx, ix.SessionID) && src == cardAgentPermission && ix.Kind == proto.IxPermission
-		if ownPermission || src == cardConfirmOutbound || standalone && src == cardAgentPermission && !s.supervisorConversation(ctx, ix.SessionID) && !unattended {
+		if ownPermission || ix.Kind == proto.IxQuestion || src == cardConfirmOutbound || standalone && src == cardAgentPermission && !s.supervisorConversation(ctx, ix.SessionID) && !unattended {
 			remaining := ix.ExpiresAt.Sub(now)
 			if remaining <= 2*superviseTick {
 				p.ix.Delegating = false

@@ -25,6 +25,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/convpins"
 	"github.com/nwverse/persona/server/internal/assistant/featurechannel"
 	"github.com/nwverse/persona/server/internal/assistant/featurechannel/featurechanneladapt"
+	"github.com/nwverse/persona/server/internal/assistant/instprep"
 	"github.com/nwverse/persona/server/internal/assistant/logicalrow"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/outboundvoice"
@@ -33,7 +34,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/sidebar"
 	"github.com/nwverse/persona/server/internal/assistant/startops"
 	"github.com/nwverse/persona/server/internal/assistant/supervisionrole"
-	"github.com/nwverse/persona/server/internal/assistant/todoradar"
+	"github.com/nwverse/persona/server/internal/assistant/todo/radar"
 	"github.com/nwverse/persona/server/internal/assistant/watchstall"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -1611,7 +1612,7 @@ func (s *Service) viewWithSettingsAndTopics(ctx context.Context, v Settings, wit
 		TaskWorkspacePreference:         s.taskWorkspacePreference(ctx),
 		WorkspaceCleanupRetention:       s.managedWorkspace().Retention(ctx),
 		ReadonlyMode:                    readonlyModeOf(v),
-		ExtensionInstructionsMode:       settings.NormalizeExtensionInstructionsMode(v.ExtensionInstructionsMode),
+		ExtensionInstructionsMode:       instprep.NormalizeExtensionInstructionsMode(v.ExtensionInstructionsMode),
 		OrchestrationPolicy:             orchestrationPolicyOf(v),
 		OrchestrationPolicyNotice:       s.modelLedRetiredNotice(),
 		MaxReworkRounds:                 maxReworkRoundsOf(v),
@@ -1693,7 +1694,7 @@ func (s *Service) viewWithSettingsAndTopics(ctx context.Context, v Settings, wit
 		SupervisionDedupWindowMinutes:  supervisionDedupWindowMinutesOf(v),
 		StaleTodoEnabled:               staleTodoEnabled(v),
 		StaleTodoAfterMinutes:          int(staleThresholds.Supervisor / time.Minute),
-		StaleTodoUnstartedAfterMinutes: int(todoradar.EarlyThreshold(v.StaleTodoUnstartedAfterMinutes) / time.Minute),
+		StaleTodoUnstartedAfterMinutes: int(radar.EarlyThreshold(v.StaleTodoUnstartedAfterMinutes) / time.Minute),
 		StaleTodoBriefAfterMinutes:     int(staleThresholds.Brief / time.Minute),
 		StaleTodoOwnerAfterMinutes:     int(staleThresholds.Owner / time.Minute),
 		QuestionTimeoutMinutes:         questionTimeoutMinutesOf(v),

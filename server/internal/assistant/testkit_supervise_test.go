@@ -2445,3 +2445,13 @@ func requireSupervisionOK(t testing.TB, err error) {
 		t.Fatal(err)
 	}
 }
+
+func installStaleTestTodo(s *Service, task Todo) {
+	s.todos.mu.Lock()
+	defer s.todos.mu.Unlock()
+	if s.todos.todos == nil {
+		s.todos.todos = map[string]*Todo{}
+	}
+	s.todos.todos[task.ID] = &task
+	s.todos.loaded = true
+}

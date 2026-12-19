@@ -466,3 +466,9 @@ PERSONA_TEST_CONNECTOR_PROGRAM=<repository>/<extension>/bin/<program> go test ./
 
 Package `persona-plugin.json` is one level above bin. Fixture service prints **one JSON line**: `base_url`, `outbound_sends_enabled`, accounts, each key for read / events and separate send_key. Test uses `base_url` / first account key for login `base_url` / `app_key`, never send_key. Nonloopback `base_url` or `outbound_sends_enabled` not explicitly false rejects login.
 Outbound sends remain disabled; synthetic accounts / test keys only, never real accounts. First `extension/conformance.Check` for lifecycle / handshake / errors, then fresh program CheckProgram.
+
+### OAuth callback fields
+
+`connector.login.step` accepts optional `callback_url`, supplied by the host rather than the client. `ConnectorPrompt` adds optional `state` and `expires_at`; `oauth2` is an additional prompt kind. Its `url` is the HTTPS provider authorization page, `link` is the fixed Redirect URI, and `interval` is the polling interval in seconds (the host defaults it to two).
+
+The host's public browser callback is `GET /api/v1/auth/oauth/callback`. It needs the pending high-entropy state rather than a device token. The host derives the origin from direct TLS, its existing trusted forwarding context, or direct HTTP loopback with an explicit port. Client-supplied internal headers cannot supply this origin. Callback delivery reuses the existing internal callback method and immediately invokes the pending login step with `values: {code, state, callback_url}`. This adds fields and a prompt kind without adding a public capability, permission or top-level RPC.

@@ -12,6 +12,7 @@ import {
 import type { DriverDescriptorWire } from './DriverDescriptor.ts';
 
 export const ASSISTANT_MODEL_PICK_FEATURE: string = 'assistant_model_pick';
+export const ASSISTANT_MODEL_PICK_PIN_FEATURE: string = 'assistant_model_pick_pin';
 export const ASSISTANT_SEGMENTS_FEATURE: string = 'assistant_segments';
 
 export type AssistantChoiceSource = 'pick' | 'default' | 'own' | 'running';
@@ -23,6 +24,7 @@ export interface AssistantPickState {
   effort: string;
   runtime: string;
   channel: string;
+  pinned?: boolean;
 }
 
 export interface AssistantSessionSnapshot {
@@ -74,6 +76,7 @@ export interface AssistantModelOption {
   unavailableUntil: string;
   efforts: string[];
   aliases: string[];
+  ownedBy?: string;
 }
 
 export interface AssistantEffectiveSetup {
@@ -385,7 +388,8 @@ export function buildModelPickBody(
   effort: string,
   runtime: string = '',
   channel: string = '',
-  machineId: string = ''
+  machineId: string = '',
+  pinned?: boolean
 ): Record<string, Object> {
   const body: Record<string, Object> = {};
   body['launcher'] = launcher.trim();
@@ -394,7 +398,32 @@ export function buildModelPickBody(
   if (runtime.trim()) body['runtime'] = runtime.trim();
   if (channel.trim()) body['channel'] = channel.trim();
   if (machineId.trim()) body['machine_id'] = machineId.trim();
+  if (pinned === true) body['pinned'] = true;
   return body;
+}
+
+/** Body for pinning or unpinning a conversation's own model pick (`PUT .../model`). */
+export function buildModelPickPinBody(pinned: boolean, machineId: string = ''): Record<string, Object> {
+  const body: Record<string, Object> = { pinned: pinned === true };
+  if (machineId.trim()) body['machine_id'] = machineId.trim();
+  return body;
+}
+
+/**
+ * Classifies a `PUT .../model` refusal requesting an explicit connection switch with handoff (#33942).
+ * Only a switch-capable conversation where the hub delivered nothing (`delivered === "none"`) qualifies.
+ */
+export function isExplicitSwitchHandoffRequired(
+  status: number,
+  _code: string,
+  reason: string,
+  delivered: string,
+  canSwitch: boolean
+): boolean {
+  if (!canSwitch || status !== 409) return false;
+  const r = (reason || '').trim().toLowerCase();
+  const d = (delivered || '').trim().toLowerCase();
+  return r === 'explicit_switch_required' && d === 'none';
 }
 
 /** Strict payload builder matching server's `DisallowUnknownFields` switch contract (`logical_switch.go`). */

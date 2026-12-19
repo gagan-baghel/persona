@@ -26,10 +26,12 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/parkconsent"
 	"github.com/nwverse/persona/server/internal/assistant/parkwatch"
+	"github.com/nwverse/persona/server/internal/assistant/reqbody"
 	"github.com/nwverse/persona/server/internal/assistant/reworkescalation"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/assistant/supervisepure"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
+	"github.com/nwverse/persona/server/internal/assistant/watchstall"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/prompts"
@@ -186,7 +188,11 @@ func (s *Service) checkTaskReviewParkAdmission(ctx context.Context, t Todo, p Pa
 // so a call the hub would refuse never counts as one that reached the owner.
 func readTaskReviewArgs(ctx context.Context, args json.RawMessage, modelLed bool, now time.Time, coverEnabled bool) (taskReviewCall, error) {
 	var a taskReviewArgs
-	if err := json.Unmarshal(args, &a); err != nil {
+	norm, err := reqbody.FoldIDAlias(args, "todo_id", "id")
+	if err != nil {
+		return taskReviewCall{}, reqbody.FormatTaskArgsError("arguments", err, "todo_id*, verdict*")
+	}
+	if err := json.Unmarshal(norm, &a); err != nil {
 		return taskReviewCall{}, fmt.Errorf("arguments: %v", err)
 	}
 	if len(a.Links) > 0 {
@@ -1062,6 +1068,9 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 	if findingErr != nil {
 		return "", findingErr
 	}
+	if ledgerChanged {
+		s.markRound(ctx, t.ID, time.Time{}) // reviewed: a new round starts where its links are now
+	}
 	if ledgerChanged && !a.UserCheck && (verdict == reviewAccepted || verdict == reviewCancelled || verdict == reviewRework) {
 		s.syncRolePipelineTaskReview(ctx, t, verdict, note, reviewedAt)
 	}
@@ -1362,7 +1371,7 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 		}
 		var ans string
 		if coverPark {
-			ans = coveredByParkAnswer(t.ID, coverReg.target)
+			ans = watchstall.ParkAnswer(t.ID, coverReg.target.ID, coverReg.target.Title)
 		} else {
 			ans = parkedAnswerForPolicy(t.ID, park, s.location(ctx), modelLed) + parkconsent.AutonomousNote(autonomousDelay)
 		}

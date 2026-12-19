@@ -99,6 +99,8 @@ import { deviceLook } from './DeviceLook';
 import { storedPhoneInterfaceStyle } from '../core/PhoneInterfaceStyle';
 import { clientLocale, initializeClientLanguage, setClientLanguage } from '../core/ClientLocale';
 import { dictationLocale, dictationTexts } from '../core/DictationLanguage';
+import { HUB_DICTATION_PATH, isHubDictationAvailable } from '../core/HubDictationWire';
+import type { HubDictationSocket } from '../core/HubDictationSession';
 import { ChatSendFeedback } from '../core/ChatSendFeedback';
 import { dictationPreference } from '../platform/DictationPreference';
 import { i18n } from '@kit.LocalizationKit';
@@ -540,6 +542,9 @@ export class ClientModel {
   @Trace todosV2Error: string = '';
   @Trace timelineHighlights: boolean = false;
   @Trace timelineHighlightsSupported: boolean = false;
+  @Trace dictationTranscriptionMode: string = '';
+  @Trace dictationTranscriptionExtension: string = '';
+  @Trace dictationTranscriptionReady: boolean = false;
   @Trace timelineHighlightsSaving: boolean = false;
   @Trace timelineHighlightsConflict: boolean = false;
   @Trace timelineHighlightsError: string = '';
@@ -2586,6 +2591,7 @@ export class ClientModel {
       this.todosV2Prefs = defaultClientTodosV2Prefs();
       this.labsSeen = null; this.todosV2Saving = false; this.todosV2Error = '';
       this.timelineHighlights = false; this.timelineHighlightsSupported = false; this.timelineHighlightsSaving = false; this.timelineHighlightsConflict = false; this.timelineHighlightsError = ''; this.timelineHighlightsEventConversation = ''; this.timelineHighlightsRevision++;
+      this.dictationTranscriptionMode = ''; this.dictationTranscriptionExtension = ''; this.dictationTranscriptionReady = false;
       this.interjectBackground = false; this.interjectBackgroundSupported = false; this.interjectBackgroundSaving = false; this.interjectBackgroundError = ''; this.interjectBackgroundRevision++;
       this.intelligentUIV1 = false; this.intelligentUIV1Supported = false; this.intelligentUIV1Saving = false; this.intelligentUIV1Conflict = false; this.intelligentUIV1Error = '';
       this.visualAnswersDensity = 'auto'; this.visualAnswersDensitySupported = false; this.visualAnswersDensitySaving = false; this.visualAnswersDensityConflict = false; this.visualAnswersDensityError = '';
@@ -3072,7 +3078,7 @@ export class ClientModel {
       this.clearDelegatedState();
       this.messages = []; this.draft = ''; this.sourceContext = ''; this.draftRevision = ''; this.localMessages = []; this.renderedMessages = []; this.echoedMessages.clear(); this.offlineQueueItems = []; this.offlineQueueOptIn = false; this.offlineQueueBusy = false; this.detail = ''; this.reply = ''; this.mainId = ''; this.mainMachineId = ''; this.sidebarConfig = ''; this.navigationSyncStatus = 'unknown'; this.navigationError = ''; this.startPageKey = ''; this.navAuthoritativeConfig = ''; this.navPendingUpload = false; this.navPagesPendingUpload = false; this.navStartPendingUpload = false; this.todayTokens = 0; this.todayTokensRefreshing = false; this.todayTokensEpoch++; this.questionReadsBook.reset(); this.questionReadsRevision++;
       this.unresolvedWrites = []; this.operationState = ''; this.notificationTarget = ''; this.pendingXiaoYiRoute = ''; this.pendingContinuation = ''; this.pendingContinuationDraft = undefined; this.draftLoading = false; this.features = []; this.rememberedHubModules = null; this.useHerdrTabName = false; this.agentsDisplaySupported = false; this.keepSeenUnread = false; this.keepSeenUnreadSupported = false; this.hideAgentIntroducedUnread = false; this.hideAgentIntroducedUnreadSupported = false; this.hideAgentIntroducedUnreadSaving = false; this.agentsDisplaySaving = false; this.agentsDisplayRevision++; this.showBotmux = true; this.showBotmuxSupported = false; this.botmuxOwnerUnionId = undefined; this.turnChangesShown = null; this.turnChangesConfigured = false; this.turnChangesCanWrite = false; this.turnChangesUnsupported = false; this.turnChangesSaving = false; this.turnChangesError = ''; this.turnChangesPendingWrite = undefined; this.turnChangesRevision++; this.conversationOrder = []; this.savedConversationOrder = []; this.conversationArrange.resetPending(); this.initialSessionsListHydrated = false; this.initialHydratedKey = ''; this.refreshStartedWithSessionsList = false; this.helloHydrationKey = ''; this.helloHydrationPromise = undefined; this.nextSuggestionsValue = null; this.nextSuggestionsLoaded = false; this.nextSuggestionsSaving = false; this.nextSuggestionsError = ''; this.nextSuggestionsRevision++;
-      this.todosV2Prefs = defaultClientTodosV2Prefs(); this.labsSeen = null; this.todosV2Saving = false; this.todosV2Error = ''; this.timelineHighlights = false; this.timelineHighlightsSupported = false; this.timelineHighlightsSaving = false; this.timelineHighlightsConflict = false; this.timelineHighlightsError = ''; this.timelineHighlightsEventConversation = ''; this.timelineHighlightsRevision++; this.interjectBackground = false; this.interjectBackgroundSupported = false; this.interjectBackgroundSaving = false; this.interjectBackgroundError = ''; this.interjectBackgroundRevision++; this.assistantSettingsRevision++; this.assistantLabsRevision++; this.error = ''; this.hubCompat = 'ok'; this.hubCompatNoticeDismissed = false; this.hubCompatDetail = ''; if (!this.detached) replyTranslationStore.resetAll();
+      this.todosV2Prefs = defaultClientTodosV2Prefs(); this.labsSeen = null; this.todosV2Saving = false; this.todosV2Error = ''; this.timelineHighlights = false; this.timelineHighlightsSupported = false; this.timelineHighlightsSaving = false; this.timelineHighlightsConflict = false; this.timelineHighlightsError = ''; this.timelineHighlightsEventConversation = ''; this.timelineHighlightsRevision++; this.dictationTranscriptionMode = ''; this.dictationTranscriptionExtension = ''; this.dictationTranscriptionReady = false; this.interjectBackground = false; this.interjectBackgroundSupported = false; this.interjectBackgroundSaving = false; this.interjectBackgroundError = ''; this.interjectBackgroundRevision++; this.assistantSettingsRevision++; this.assistantLabsRevision++; this.error = ''; this.hubCompat = 'ok'; this.hubCompatNoticeDismissed = false; this.hubCompatDetail = ''; if (!this.detached) replyTranslationStore.resetAll();
       this.namingAgentKeys = [];
       this.launchDisplayModels.clear();
       this.launchDisplayRevision++;
@@ -4605,6 +4611,15 @@ export class ClientModel {
     } else if (!this.visualAnswersDensitySupported) {
       this.visualAnswersDensity = 'auto';
     }
+    if (fullSnapshot || Wire.has(assistant, 'dictation_transcription_mode')) {
+      this.dictationTranscriptionMode = Wire.text(assistant, 'dictation_transcription_mode');
+    }
+    if (fullSnapshot || Wire.has(assistant, 'dictation_transcription_extension')) {
+      this.dictationTranscriptionExtension = Wire.text(assistant, 'dictation_transcription_extension');
+    }
+    if (fullSnapshot || Wire.has(assistant, 'dictation_transcription_ready')) {
+      this.dictationTranscriptionReady = Wire.bool(assistant, 'dictation_transcription_ready');
+    }
     this.todosV2Prefs = nextPrefs;
     if (nextSeen !== null) this.labsSeen = nextSeen;
     const parent = this.directoryParent;
@@ -4612,6 +4627,9 @@ export class ClientModel {
       parent.todosV2Prefs = this.todosV2Prefs;
       parent.timelineHighlightsSupported = this.timelineHighlightsSupported;
       parent.timelineHighlights = this.timelineHighlights;
+      parent.dictationTranscriptionMode = this.dictationTranscriptionMode;
+      parent.dictationTranscriptionExtension = this.dictationTranscriptionExtension;
+      parent.dictationTranscriptionReady = this.dictationTranscriptionReady;
       parent.interjectBackgroundSupported = this.interjectBackgroundSupported;
       parent.interjectBackground = this.interjectBackground;
       parent.acceptCollaborationRolesFlag(this.collaborationRolesSupported ? this.collaborationRolesEnabled : null,
@@ -5519,6 +5537,95 @@ export class ClientModel {
     return dictationLocale(dictationPreference.choice, dictationTexts(this.draft, this.revisionItems), dictationPreference.last, language);
   }
   rememberDictationLocale(locale: string): void { dictationPreference.remember(locale); }
+  prepareHubDictationSocketFactory(): () => HubDictationSocket | undefined {
+    if (this.demo || !this.connected || !this.repository) {
+      return (): HubDictationSocket | undefined => undefined;
+    }
+    if (!isHubDictationAvailable(this.dictationTranscriptionMode, this.dictationTranscriptionReady)) {
+      return (): HubDictationSocket | undefined => undefined;
+    }
+    const generation = this.generation;
+    const scope = this.scope();
+    const repo = this.repository;
+    const ownsAdmitted = (): boolean => !this.demo && this.connected && this.owns(generation, scope) && this.repository === repo;
+    return (): HubDictationSocket | undefined => {
+      if (!ownsAdmitted()) return undefined;
+      let stream: HubTransport;
+      try {
+        stream = repo.transport.stream(HUB_DICTATION_PATH);
+      } catch (_) {
+        return undefined;
+      }
+      let closedNotified = false;
+      let activeOnClosed: (() => void) | undefined = undefined;
+      const closeOnce = (): void => {
+        try { stream.close(); } catch (_) {}
+      };
+      const notifyClosedOnce = (): void => {
+        if (closedNotified) return;
+        closedNotified = true;
+        const cb = activeOnClosed;
+        activeOnClosed = undefined;
+        if (cb) cb();
+      };
+      const failStale = (): void => {
+        closeOnce();
+        notifyClosedOnce();
+      };
+      const wrapper: HubDictationSocket = {
+        connect: async (onText: (payload: string) => void, onClosed: () => void): Promise<void> => {
+          activeOnClosed = onClosed;
+          if (!ownsAdmitted()) {
+            failStale();
+            throw new Error('connection_closed');
+          }
+          await stream.connect(
+            (payload: string): void => {
+              if (!ownsAdmitted()) {
+                failStale();
+                return;
+              }
+              onText(payload);
+            },
+            (state: string): void => {
+              if (state === 'ready') return;
+              if (state === 'closed' || state === 'offline' || state === 'error' || !ownsAdmitted()) {
+                closeOnce();
+                notifyClosedOnce();
+              }
+            }
+          );
+          if (!ownsAdmitted()) {
+            failStale();
+            throw new Error('connection_closed');
+          }
+        },
+        sendText: (payload: string): boolean => {
+          if (!ownsAdmitted()) {
+            failStale();
+            return false;
+          }
+          return stream.send(payload);
+        },
+        sendBinary: (payload: ArrayBuffer): boolean => {
+          if (!ownsAdmitted()) {
+            failStale();
+            return false;
+          }
+          return stream.sendBinary(payload);
+        },
+        close: (): void => {
+          closedNotified = true;
+          activeOnClosed = undefined;
+          closeOnce();
+        }
+      };
+      return wrapper;
+    };
+  }
+  openHubDictationSocket(): HubDictationSocket | undefined {
+    return this.prepareHubDictationSocketFactory()();
+  }
   chatCollaborationRolesEnabled(): boolean {
     const row = this.sessionRow(this.selected);
     return this.collaborationRolesEnabledFor(row.manager || Wire.text(row.data(), 'manager') || Wire.text(row.data(), 'manager_id'));
@@ -6777,9 +6884,11 @@ export class ClientModel {
           }
           return;
         }
-        decision.status = error instanceof HttpFailure && error.resultPending ? 'pending' : error instanceof HttpFailure && error.resultUnknown ? 'unknown' : 'open';
+        const gone = error instanceof HttpFailure && error.status === 410;
+        decision.status = error instanceof HttpFailure && error.resultPending ? 'pending' : error instanceof HttpFailure && error.resultUnknown ? 'unknown' : gone ? 'cancelled' : 'open';
         this.operationState = ['pending', 'unknown'].includes(decision.status) ? decision.status : 'failed';
         this.failure(error as Error);
+        if (error instanceof HttpFailure && (error.status === 409 || error.status === 410)) await this.loadChat(row);
         return;
       }
       if (!current()) return;
@@ -6805,7 +6914,8 @@ export class ClientModel {
         }
         return;
       }
-      decision.status = error instanceof HttpFailure && error.resultPending ? 'pending' : error instanceof HttpFailure && error.resultUnknown ? 'unknown' : 'open';
+      const gone = error instanceof HttpFailure && error.status === 410;
+      decision.status = error instanceof HttpFailure && error.resultPending ? 'pending' : error instanceof HttpFailure && error.resultUnknown ? 'unknown' : gone ? 'cancelled' : 'open';
       if (!personaQuestion) this.operationState = ['pending', 'unknown'].includes(decision.status) ? decision.status : 'failed';
       this.failure(error as Error);
       if (error instanceof HttpFailure && (error.status === 409 || error.status === 410)) await this.loadChat(row);

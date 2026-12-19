@@ -1918,10 +1918,11 @@ export interface AuthStatus {
 }
 
 /**
- * What an auth.step prompt shows: device_code, qr, or loopback_oauth. Absent (or empty in Go) means fields to fill.
+ * What an auth.step prompt shows: device_code, qr, loopback_oauth, or fixed-path oauth2. Absent (or empty in Go)
+ * means fields to fill.
  */
-export type AuthPromptKind = "device_code" | "qr" | "loopback_oauth";
-export const AUTH_PROMPT_KINDS: readonly AuthPromptKind[] = ["device_code", "qr", "loopback_oauth"];
+export type AuthPromptKind = "device_code" | "qr" | "loopback_oauth" | "oauth2";
+export const AUTH_PROMPT_KINDS: readonly AuthPromptKind[] = ["device_code", "qr", "loopback_oauth", "oauth2"];
 
 /** A AuthPromptKind this app does not know, kept as it came. */
 export interface UnknownAuthPromptKind {
@@ -1939,21 +1940,20 @@ export function parseAuthPromptKind(raw: string): AuthPromptKind | UnknownAuthPr
 }
 
 /**
- * Opaque CSRF state returned on a loopback_oauth prompt and echoed back on the loopback callback. Free text, not a
- * closed set.
+ * Opaque CSRF state returned on a browser OAuth prompt and echoed back on the callback. Free text, not a closed set.
  */
 export type AuthPromptState = string;
 
 /**
- * auth.step: step "" starts over; values are the fields of the step before; callback_url is an optional loopback HTTP
- * callback URL offered by a client that supports loopback_oauth.
+ * auth.step: step "" starts over; values are the fields of the step before; callback_url is an optional host-provided
+ * fixed OAuth redirect URI or an explicit client loopback callback.
  */
 export interface AuthStepParams {
   step: string;
   values?: Record<string, string>;
   /**
-   * Optional loopback HTTP callback URL (http://127.0.0.1:<port>/..., http://localhost:<port>/..., or
-   * http://[::1]:<port>/...) for loopback_oauth.
+   * Optional host-provided HTTPS or local loopback fixed OAuth redirect URI, or an explicit loopback HTTP callback
+   * for loopback_oauth.
    */
   callback_url?: string;
 }
@@ -1968,17 +1968,18 @@ export interface AuthField {
 /**
  * auth.step's answer, the connectors' Prompt: fields to fill, a device code (url to open, user_code to enter), a QR
  * code (url, scanned with another app), loopback_oauth (url to open in the browser and opaque state checked on
- * callback), or done. For device_code and qr the app asks the same step again (no values) every interval seconds.
+ * callback), or done. For device_code, qr and oauth2 the app asks the same step again (no values) every interval
+ * seconds.
  */
 export interface AuthPrompt {
   step?: string;
   fields?: AuthField[];
-  /** Absent or empty: fields to fill; device_code; qr; loopback_oauth. */
+  /** Absent or empty: fields to fill; device_code; qr; loopback_oauth; oauth2. */
   kind?: AuthPromptKind;
   url?: string;
   /**
-   * Opaque state for loopback_oauth, echoed on the loopback callback and verified before submitting the authorization
-   * code.
+   * Opaque state for loopback_oauth or oauth2, echoed on the callback and verified before submitting the
+   * authorization code.
    */
   state?: AuthPromptState;
   user_code?: string;

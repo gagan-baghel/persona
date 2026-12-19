@@ -149,16 +149,17 @@ func fields(line string) map[string]string {
 
 // totals reads the hub's per-minute totals out of one of its log messages into the counters: a "traffic minute=…"
 // line (traffic.go in the hub) or a "bus traffic minute=…" line (bus_stats.go). Their identities, manager ids and
-// generations are left behind; the egress checks the rest on the way out.
-func (in *instruments) totals(message string) {
+// generations are left behind; the egress checks the rest on the way out. It says whether message is such a line.
+func (in *instruments) totals(message string) bool {
+	message = strings.TrimPrefix(message, "INFO ") // the level the hub states its totals at (traffic.go, bus_stats.go)
 	bus := strings.HasPrefix(message, "bus traffic minute=")
 	if !bus && !strings.HasPrefix(message, "traffic minute=") {
-		return
+		return false
 	}
 	f := fields(message)
 	count, err := strconv.ParseInt(f["count"], 10, 64)
 	if err != nil {
-		return
+		return true
 	}
 	ctx := context.Background()
 	if bus {
@@ -174,7 +175,7 @@ func (in *instruments) totals(message string) {
 		if n, err := strconv.ParseInt(f["frame_bytes"], 10, 64); err == nil {
 			in.busSize.Add(ctx, n, attrs)
 		}
-		return
+		return true
 	}
 	kvs := []attribute.KeyValue{attribute.String(keyRoute.name, f["route"]),
 		attribute.String(keyPlatform.name, f["platform"]), attribute.String(keyEvent.name, f["event"]),
@@ -190,4 +191,5 @@ func (in *instruments) totals(message string) {
 	if n, err := strconv.ParseInt(f["elapsed_ms"], 10, 64); err == nil {
 		in.time.Add(ctx, n, attrs)
 	}
+	return true
 }

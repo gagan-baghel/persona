@@ -1,8 +1,12 @@
-# Single-package size cap grandfather list for internal/{assistant,hub,node} (#34788).
+# Single-package size cap grandfather list for internal/{assistant,hub,node,agentexec} (#34788, #33387 W9-0).
 # Each row is "<package> <production_go_files> <production_go_lines>" and is the frozen
 # ceiling for a package already over the default cap (25 files / 6000 lines) when the guard
-# landed. Rows only shrink; a package that reaches the cap drops off this list. Regenerate
-# with: SUBPACKAGE_SIZE_UPDATE=1 go test -count=1 -run '^TestSubpackageSizeCapOnlyShrinks$' ./internal/archguard/
+# landed, or when its root was first brought under the cap. Rows only shrink; a package that
+# reaches the cap drops off this list. The two agentexec rows are the one-time first takeover
+# of that root; no further agentexec row may be added. Regenerate/tighten with:
+# SUBPACKAGE_SIZE_UPDATE=1 go test -count=1 -run '^TestSubpackageSizeCapOnlyShrinks$' ./internal/archguard/
+internal/agentexec/cursor 26 7846
+internal/agentexec/termhost/orcahost 26 6840
 internal/assistant/inboxcontext 17 6361
 internal/assistant/knowledge 48 10174
 internal/assistant/launch 9 6494

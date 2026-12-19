@@ -250,10 +250,10 @@ describe("Settings › Labs", () => {
     }
   });
 
-  it("explains Labs and that each item states its own scope, and shows the terminal renderer under Agents", async () => {
+  it("starts with the labs when the assistant has no feature channel, and shows the terminal renderer under Agents", async () => {
     await render();
-    expect(host.textContent).toContain(t("settings-labs.intro"));
-    expect(host.textContent).toContain(t("settings-labs.scope_note"));
+    expect(host.querySelector("[data-feature-channel]")).toBeNull();
+    expect(host.querySelector('[data-settings-group="labs"]')).not.toBeNull();
     expect(host.querySelector('#labs-category-agents [data-configuration="terminal"]')).not.toBeNull();
     expect(field().textContent).toContain(t("settings-labs.terminal_renderer"));
     expect(field().textContent).toContain(t("settings-labs.terminal_renderer_hint"));

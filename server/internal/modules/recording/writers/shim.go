@@ -460,7 +460,7 @@ func (s *store) ReadMinutes(id string) (*Minutes, error) {
 	return ReadMinutesDoc(s.kb, recordingwire.ID(id))
 }
 func (s *store) readRecap(id string) (*DayRecap, error) {
-	return readRecapDoc(s.kb, recordingwire.ID(id))
+	return ReadRecapDoc(s.kb, recordingwire.ID(id))
 }
 func (s *store) readPhotos(id string) (photoBook, error) {
 	return readPhotosDoc(s.kb, recordingwire.ID(id))
@@ -490,7 +490,12 @@ func ReadMinutesDoc(kb kbport.Store, id recordingwire.ID) (*Minutes, error) {
 	return &m, nil
 }
 
-func readRecapDoc(kb kbport.Store, id recordingwire.ID) (*DayRecap, error) {
+// ReadRecapDoc reads one recording's recap.json through the domain-neutral KB
+// document port's selective single-part read. It preserves the historical
+// Store.ReadDayRecap contract: kbwire.ErrNotFound when the domain or the
+// document is absent or the id is not usable, and the raw JSON decode error for
+// corrupt bytes. The recording package's day-recap todos share this decoder.
+func ReadRecapDoc(kb kbport.Store, id recordingwire.ID) (*DayRecap, error) {
 	part, err := kb.ReadPart(context.Background(), kbdoc.DomainID(id), kbdoc.DocRecap)
 	if err != nil {
 		if kbdoc.ErrorCodeOf(err) == kbdoc.CodeNotFound || kbdoc.ErrorCodeOf(err) == kbdoc.CodeInvalidParams {
@@ -503,6 +508,35 @@ func readRecapDoc(kb kbport.Store, id recordingwire.ID) (*DayRecap, error) {
 		return nil, err
 	}
 	return &rc, nil
+}
+
+// ReadAssetDoc reads one whole bounded asset through the domain-neutral
+// GetAsset port, appending its chunks until HasMore is false. The first chunk's
+// reference carries the MIME type. A chunk that reports HasMore without
+// advancing Next is a broken store/stub and fails instead of looping forever.
+// The Core's reserved legacy media ids preserve the historical not-found and
+// deleted sentinels through the returned error (multi-unwrap).
+func ReadAssetDoc(ctx context.Context, kb kbport.Store, id recordingwire.ID, asset kbdoc.AssetID) (string, []byte, error) {
+	var (
+		mime   string
+		data   []byte
+		offset int64
+	)
+	for {
+		chunk, err := kb.GetAsset(ctx, kbdoc.DomainID(id), asset, offset, kbdoc.MaxAssetBytes)
+		if err != nil {
+			return "", nil, err
+		}
+		mime = chunk.Ref.MIME
+		data = append(data, chunk.Data...)
+		if !chunk.HasMore {
+			return mime, data, nil
+		}
+		if chunk.Next <= offset {
+			return "", nil, fmt.Errorf("recording writers: asset %s chunk did not advance offset %d", asset, offset)
+		}
+		offset = chunk.Next
+	}
 }
 
 func readPhotosDoc(kb kbport.Store, id recordingwire.ID) (photoBook, error) {

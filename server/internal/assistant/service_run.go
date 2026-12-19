@@ -92,6 +92,7 @@ func (s *Service) Run(ctx context.Context) {
 
 // Close stops background timers and drains in-flight work for callers/tests that did not drive Run.
 func (s *Service) Close() {
+	s.tasks.turns.judging.Stop() // a judgment ending after this applies nothing; those being made are waited for (drainInflight)
 	s.stopReceiptRechecks()
 	s.todoViewsStop()
 	s.stopIdleArchiveAuditRetry()

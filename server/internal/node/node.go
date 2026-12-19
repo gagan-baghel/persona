@@ -37,11 +37,11 @@ import (
 	"github.com/nwverse/persona/server/internal/modelhttp"
 	"github.com/nwverse/persona/server/internal/node/actionbatchgate"
 	"github.com/nwverse/persona/server/internal/node/assistantrecovery"
-	"github.com/nwverse/persona/server/internal/node/claudediscovery"
 	"github.com/nwverse/persona/server/internal/node/clipshare"
 	"github.com/nwverse/persona/server/internal/node/codexqueue"
 	"github.com/nwverse/persona/server/internal/node/compactbeforeinput"
 	"github.com/nwverse/persona/server/internal/node/hubwatch"
+	"github.com/nwverse/persona/server/internal/node/mcpcatalog"
 	"github.com/nwverse/persona/server/internal/node/netdiag"
 	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/node/resident"
@@ -213,6 +213,8 @@ type Node struct {
 	peer           *rpc.Peer
 	logger         *log.Logger
 	toolVisibility toolVisibilityCache
+	// missingPersonaMCP bounds the zero-Persona-tool startup rebuild fallback per conversation.
+	missingPersonaMCP mcpcatalog.MissingGuard
 	// hubPersonaContracts is connection-local: Attach makes a fresh Node on each reconnect.
 	hubPersonaContracts atomic.Bool
 	// hubMCPWait gates the opt-in interim local-socket lines on the authenticated hub's advertised feature.
@@ -262,7 +264,7 @@ type Node struct {
 	claudeSearchDirsMu    sync.Mutex
 	claudeSearchDirsAt    time.Time
 	claudeSearchDirsGen   uint64
-	claudeSearchDirsCache *claudediscovery.SessionFileIndex
+	claudeSearchDirsCache *mcpcatalog.SessionFileIndex
 	// liveClaudeScans counts liveClaudes calls, each a glob+stat+proc scan of every sessions/*.json directory.
 	liveClaudeScans atomic.Int64
 	listPush        listPush // the list pushes sends ask for, one build at a time (notifySessionsSoon)
@@ -1854,7 +1856,7 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 	// assistant conversation a runtime runs is the assistant's to send to, stop and set modes on (its snapshot and
 	// mode go with each message: assistant_runtime.go); the rest (pages, watch, images) is the runtime's.
 	if (assistantCall[method] || method == "session.send" || method == proto.MethodSessionSendUnseen ||
-		method == "session.modes" || method == "session.fork" || method == "session.rewind" || method == "session.compact") && p.SessionID != "" {
+		method == "session.modes" || method == "session.fork" || method == "session.rewind" || method == "session.compact" || method == "session.queue.send_now") && p.SessionID != "" {
 		if err := n.awaitStateLoaded(ctx); err != nil {
 			return nil, err
 		}
@@ -2074,7 +2076,7 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 			// WorktreeBuildCache opts into reusing warm Cargo target/ build caches across Git worktrees (#26264);
 			// nil leaves the current setting unchanged.
 			WorktreeBuildCache *bool `json:"worktree_build_cache"`
-			// BotmuxOwnerUnionID: the BotMux Owner Union ID of Settings › Agents (hostbotmux_owner.go), "" for none;
+			// BotmuxOwnerUnionID: the BotMux Owner Union ID of Settings › Agents (modules/engines-extra/botmuxhost/owner.go), "" for none;
 			// nil (an older hub, a call that says nothing of it) leaves it as it is.
 			BotmuxOwnerUnionID *string `json:"botmux_owner_union_id"`
 			// ManagerFeatures: what the manager itself takes from the node (assistantwire.ManagerFeatureOwnerLines),
@@ -2402,7 +2404,7 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 		}
 		n.sessionConfigReceived() // an older manager can list without sending node.configure
 		n.configured()            // a hub that lists without engine.use keeps herdr (engine.go)
-		n.useBotmux(true, true)   // and one that lists without saying botmux keeps it, as before (hostbotmux.go)
+		n.useBotmux(true, true)   // and one that lists without saying botmux keeps it, as before (hostbotmux_bridge.go)
 		n.sent.Answering(ctx)     // the manager may take this list as its own: the next push goes whatever it is
 		if n.personaStartedSessionsOnly.Load() {
 			if err := n.state.loaded(ctx); err != nil {

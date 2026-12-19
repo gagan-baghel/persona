@@ -37,6 +37,7 @@ import { isPinned } from "../../../lib/pins";
 import { acknowledgeLaunch } from "../../../lib/new-agent";
 import { useRuntimeSession } from "../../../lib/runtime-session";
 import { asBackgroundSupervisorCard, isBackgroundSupervisor, isBackgroundSupervisorInteraction } from "../../../lib/background-supervisor";
+import { channelChoice } from "../../../lib/labs-catalog";
 import { canInterruptAgentRow, getSession, getState, hubHas, listenSession, markRead, refresh, refreshAssistant, refreshTodos, saveMutes, taskSessionLookup, upsertSession, useStore, viewSession } from "../../../lib/store";
 import { useStoreRows } from "../../../lib/store-rows";
 import { usePublicUIPlacements, usePublicUIPlacementsReadOnly } from "../../../lib/ui-placements-client";
@@ -6630,7 +6631,7 @@ export const Header = memo(function Header({
   // a task panel's Agent lists every item in the same sections, the panel's commands among them (the user, 2026-12-11)
   const taskAgentMenu = Boolean(session && !session.assistant && !assistant && !main && chrome?.kind === "task");
   const mainContextMenuOn = useStore((s) => Boolean(
-    assistant && main && s.assistant?.main_context_menu
+    assistant && main && (s.assistant?.main_context_menu ?? channelChoice(s.assistant, "main_context_menu"))
     && (!session?.manager || !s.assistant?.manager || s.assistant.manager === session.manager),
   ));
   const { items: priorMainSessions, loading: priorMainsLoading } = useFormerMainChats(

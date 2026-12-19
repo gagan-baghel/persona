@@ -405,11 +405,9 @@ func (n *Node) forkOnRuntime(ctx context.Context, h *runtimeConn, source proto.S
 		return "", err
 	}
 	if h.agent() == agyAgent && assistant && st.IsMain && st.Guest == nil {
-		profile, err := n.runtimeWriteBoundary(ctx, h, n.runtimeAssistantCwd(source.SessionID, source.Cwd, st), true)
-		if err != nil {
+		if err := n.applyRuntimeWriteProfile(ctx, h, source.SessionID, source.Cwd, st, params); err != nil {
 			return "", err
 		}
-		profile.apply(params, h)
 	}
 	finishAgy := n.runtimes.agyWorkBegin(h, "session.fork", source.SessionID)
 	err := h.peer.Call(ctx, "session.fork", params, &out)

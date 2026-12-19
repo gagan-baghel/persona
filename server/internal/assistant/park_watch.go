@@ -468,7 +468,7 @@ func (s *Service) parkAgentWatch(ctx context.Context, t Todo, machine, session s
 	if !changed {
 		return "", errors.New("task changed or consecutive parking limit reached")
 	}
-	return parkedAnswer(t.ID, p, s.location(ctx)), nil
+	return parkedAnswerForPolicy(t.ID, p, s.location(ctx), false), nil
 }
 
 type parkWatchPermission = assistantwire.WatchPermission

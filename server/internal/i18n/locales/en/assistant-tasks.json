@@ -140,6 +140,7 @@
   "admission_memory_ambiguous": "This computer's memory figures are missing or ambiguous.",
   "admission_memory": "Only {available} of free memory left, below its limit of {limit}.",
   "admission_memory_reserve": "Only {available} of free memory remains; after the {limit} reserve and {reserved} already reserved for recent starts, there is not enough room for this session ({budget}).",
+  "admission_host_memory": "Only {available} of memory is available on the host or parent environment, below its freeze threshold of {limit}; new starts wait for it to recover.",
   "admission_slots": "This computer has no free slot for a {workload} task under its current memory, CPU, disk and swap headroom.",
   "admission_procs": "{count} claude processes are already running, at its limit of {limit}.",
   "admission_procs_scoped": "Claude processes are already at their limit of {limit}.",

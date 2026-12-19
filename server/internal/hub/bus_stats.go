@@ -166,6 +166,6 @@ func (s *busStats) logRow(key busStatsKey, row trafficCount) {
 		}
 		detail = fmt.Sprintf(" %s=%q", label, key.detail)
 	}
-	s.logf("bus traffic minute=%s manager=%q generation=%d direction=%s %s=%q%s count=%d frame_bytes=%d max_frame_bytes=%d",
+	s.logf("INFO bus traffic minute=%s manager=%q generation=%d direction=%s %s=%q%s count=%d frame_bytes=%d max_frame_bytes=%d",
 		key.minute.Format(time.RFC3339), key.manager, key.generation, direction, field, name, detail, row.count, row.bytes, row.maxBytes)
 }

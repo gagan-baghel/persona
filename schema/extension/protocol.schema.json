@@ -53,23 +53,23 @@
       "required": ["state"]
     },
     "AuthPromptKind": {
-      "description": "What an auth.step prompt shows: device_code, qr, or loopback_oauth. Absent (or empty in Go) means fields to fill.",
+      "description": "What an auth.step prompt shows: device_code, qr, loopback_oauth, or fixed-path oauth2. Absent (or empty in Go) means fields to fill.",
       "type": "string",
-      "enum": ["device_code", "qr", "loopback_oauth"],
+      "enum": ["device_code", "qr", "loopback_oauth", "oauth2"],
       "x-enum": "closed"
     },
     "AuthPromptState": {
-      "description": "Opaque CSRF state returned on a loopback_oauth prompt and echoed back on the loopback callback.",
+      "description": "Opaque CSRF state returned on a browser OAuth prompt and echoed back on the callback.",
       "type": "string",
       "x-text": "AuthPromptState"
     },
     "AuthStepParams": {
-      "description": "auth.step: step \"\" starts over; values are the fields of the step before; callback_url is an optional loopback HTTP callback URL offered by a client that supports loopback_oauth.",
+      "description": "auth.step: step \"\" starts over; values are the fields of the step before; callback_url is an optional host-provided fixed OAuth redirect URI or an explicit client loopback callback.",
       "type": "object",
       "properties": {
         "step": {"type": "string"},
         "values": {"type": "object", "additionalProperties": {"type": "string"}},
-        "callback_url": {"type": "string", "maxLength": 2048, "description": "Optional loopback HTTP callback URL (http://127.0.0.1:<port>/..., http://localhost:<port>/..., or http://[::1]:<port>/...) for loopback_oauth."}
+        "callback_url": {"type": "string", "maxLength": 2048, "description": "Optional host-provided HTTPS or local loopback fixed OAuth redirect URI, or an explicit loopback HTTP callback for loopback_oauth."}
       },
       "required": ["step"]
     },
@@ -84,14 +84,14 @@
       "required": ["name", "label"]
     },
     "AuthPrompt": {
-      "description": "auth.step's answer, the connectors' Prompt: fields to fill, a device code (url to open, user_code to enter), a QR code (url, scanned with another app), loopback_oauth (url to open in the browser and opaque state checked on callback), or done. For device_code and qr the app asks the same step again (no values) every interval seconds.",
+      "description": "auth.step's answer, the connectors' Prompt: fields to fill, a device code (url to open, user_code to enter), a QR code (url, scanned with another app), loopback_oauth (url to open in the browser and opaque state checked on callback), or done. For device_code, qr and oauth2 the app asks the same step again (no values) every interval seconds.",
       "type": "object",
       "properties": {
         "step": {"type": "string"},
         "fields": {"type": "array", "items": {"$ref": "#/$defs/AuthField"}},
-        "kind": {"$ref": "#/$defs/AuthPromptKind", "description": "Absent or empty: fields to fill; device_code; qr; loopback_oauth."},
+        "kind": {"$ref": "#/$defs/AuthPromptKind", "description": "Absent or empty: fields to fill; device_code; qr; loopback_oauth; oauth2."},
         "url": {"type": "string"},
-        "state": {"type": "string", "x-text": "AuthPromptState", "maxLength": 512, "description": "Opaque state for loopback_oauth, echoed on the loopback callback and verified before submitting the authorization code."},
+        "state": {"type": "string", "x-text": "AuthPromptState", "maxLength": 512, "description": "Opaque state for loopback_oauth or oauth2, echoed on the callback and verified before submitting the authorization code."},
         "user_code": {"type": "string"},
         "interval": {"type": "integer"},
         "hint": {"type": "string"},

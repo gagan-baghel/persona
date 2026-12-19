@@ -4343,7 +4343,7 @@ struct Index {
       forwardState:this.chatForward, onForwardNewAgent:():void => { void this.prepareAgent(undefined,undefined,true); },
       onRepositoryOpen:(kind:string,key:string) => this.openAgentRepositoryRoute(kind,key),
       onRepositoryChanged:(tree:ProjectWorktree,change:WorktreeChange) => { this.worktreeChanged(tree,change,'agent_repositories',():boolean => this.model.section === 1 && this.agentWorkspace.groupingMode === 'repo' && (this.wide() || !this.stack.size())).catch((err:Error) => this.model.reportError(err)); },
-      onOpenTodo:(row:ResourceRow) => this.openLinkedResource(row), onSearchMode:(editing:boolean)=>{this.agentSearching=editing;}, onOpenHubUpdate:()=>{this.openSettings('hub_update');}, onOpenTerminals: () => { this.openTerminalsFor(); }, dismissSearchRevision: this.dismissSearchRevision, closeSpaceDismissRevision: this.closeSpaceDismissRevision, keyboardCommand: this.model.section === 1 ? this.listKeyboardCommand : '', keyboardSeq: this.model.section === 1 ? this.listKeyboardSeq : 0, onDropPayloadOnAgent: (row: ResourceRow, payload: CrossPaneDropPayload) => this.handleDropPayloadOnAgent(row, payload), onCloseSpaceOpenChange: (open: boolean) => { this.closeSpaceSheetOpen = open; }, compactRoot:!this.wide() && !this.rail(), model: this.model, workspace: this.agentWorkspace, retainWorkspace: true, active: this.model.section === 1 && (this.wide() || this.rail() || !this.phoneTop), selectedRow: this.detailModel.selected, selectionVisible: this.chatSelectionShown('session'), rail: this.rail(), readingDetail: this.readingAgentDetail(),
+      onOpenTodo:(row:ResourceRow) => this.openLinkedResource(row), onSearchMode:(editing:boolean)=>{this.agentSearching=editing;}, onOpenTerminals: () => { this.openTerminalsFor(); }, dismissSearchRevision: this.dismissSearchRevision, closeSpaceDismissRevision: this.closeSpaceDismissRevision, keyboardCommand: this.model.section === 1 ? this.listKeyboardCommand : '', keyboardSeq: this.model.section === 1 ? this.listKeyboardSeq : 0, onDropPayloadOnAgent: (row: ResourceRow, payload: CrossPaneDropPayload) => this.handleDropPayloadOnAgent(row, payload), onCloseSpaceOpenChange: (open: boolean) => { this.closeSpaceSheetOpen = open; }, compactRoot:!this.wide() && !this.rail(), model: this.model, workspace: this.agentWorkspace, retainWorkspace: true, active: this.model.section === 1 && (this.wide() || this.rail() || !this.phoneTop), selectedRow: this.detailModel.selected, selectionVisible: this.chatSelectionShown('session'), rail: this.rail(), readingDetail: this.readingAgentDetail(),
       onOpen: (row: ResourceRow) => this.openRow(row), onOpenUnreadSide: (parentRow: ResourceRow, sideKey: string) => this.openUnreadSideSession(parentRow, sideKey), onVisible: (row: ResourceRow, ratio: number) => {
         this.rowVisibility.set(this.model.scope() + row.key(), ratio); if (row.key() === this.detailModel.selected.key()) this.visibilityEpoch++;
       } })
@@ -6490,9 +6490,7 @@ struct Index {
             .accessibilityText(tr(this.focusedPane === 'master' ? 'workstation_pane_master' : 'workstation_pane_chat'))
             .id('workstation.pane.focus_ring')
           }
-          if (this.model.demo && this.model.profile.id) {
-            DemoModeStrip({ onExit: () => { void this.exitDemoMode(); } })
-          }
+          if (this.model.demo && this.model.profile.id) DemoModeStrip({ onExit: () => { void this.exitDemoMode(); } })
           this.activeRecordingWorkspaceBanner()
           if (!this.wide() && !this.floatingProjectHeader && !this.floatingDraftHeader && (this.phoneTop || this.model.section!==1 || !this.agentSearching) && this.phoneTop !== 'project_tree' && (this.phoneTop || !this.projectPlace() || !this.projectSearching)) this.phoneHeader()
           Navigation(this.stack) { this.primaryContent() }.title({ builder: this.peerTitle, height: this.headerHeight() }, { systemMaterial: this.titleMaterial }).titleMode(NavigationTitleMode.Mini)
@@ -6777,6 +6775,7 @@ struct Index {
       toastBottomOffset: this.toastBottomOffset(),
       viewingActiveVoiceChat: this.isViewingActiveVoiceChat(),
       shortcutHudOpen: this.shortcutHudOpen,
+      hideHubCompatBanner: !!this.fullscreenComputer || (this.model.hubCompat === 'hubTooOld' && this.shownName === 'settings' && this.settingsPage === 'hub_update'),
       onClipboardSend: () => { void this.handleClipboardOfferSend(); },
       onClipboardInsert: () => { void this.handleClipboardOfferInsert(); },
       onRestorePip: (row: ResourceRow) => {
@@ -6786,7 +6785,8 @@ struct Index {
       onReturnWeeklyReview: (reviewId: string, callId: string) => {
         this.openWeeklyReviewSheet(reviewId, callId, false);
       },
-      onCloseShortcutHud: () => { this.shortcutHudOpen = false; }
+      onCloseShortcutHud: () => { this.shortcutHudOpen = false; },
+      onOpenHubUpdate: () => { this.openSettings('hub_update'); }
     })
     }.width('100%').height('100%').backgroundColor(Colors.canvas)
       .background(this.compactInsetSurface(), { ignoresLayoutSafeAreaEdges: this.compactInsetEdges() })

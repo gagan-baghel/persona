@@ -1091,6 +1091,31 @@ export struct SettingsPage {
           }
         })
       }
+      if (this.management.modelSwitchAllSupported && this.management.modelInheritanceRevision) {
+        ListItem() {
+          Column({ space: 2 }) {
+            Text(tr('wave61_switch_all_title'))
+              .fontSize(Tokens.typeSize('cardTitle', this.env.isCompactSlab))
+              .minFontScale(Tokens.typeMinScale('cardTitle'))
+              .maxFontScale(Tokens.typeMaxScale('cardTitle'))
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Colors.ink)
+            Text(tr('wave61_switch_all_models_page_hint'))
+              .fontSize(Tokens.typeSize('caption', this.env.isCompactSlab))
+              .minFontScale(Tokens.typeMinScale('caption'))
+              .maxFontScale(Tokens.typeMaxScale('caption'))
+              .fontColor(Colors.secondary)
+          }
+          .alignItems(HorizontalAlign.Start)
+          .width('100%')
+          .padding({ left: 16, right: 14, top: 11, bottom: 11 })
+          .backgroundColor(Colors.card(false))
+          .borderRadius(PhoneStyle.cardRadius)
+          .border({ width: PhoneStyle.surfaceEdgeWidth(0.5), color: PhoneStyle.cardBorder(this.env.dark), radius: PhoneStyle.cardRadius })
+          .shadow(PhoneStyle.cardElevation(this.env.dark))
+          .id('settings.model_switch_all.status_card')
+        }
+      }
       this.safetyApprovalSection()
       ListItem() { PhoneSectionTitle({text:tr('phone_settings_advanced')}) }
       if (this.manualAgentPurpose) {

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nwverse/persona/sdk/go/kbdoc"
 	recordingkbport "github.com/nwverse/persona/server/extensions/recording/kbport"
@@ -29,6 +30,30 @@ type fakeKBDocPort struct {
 	partCalls int
 	bookCalls int
 	snapCalls int
+
+	assetChunks []kbdoc.AssetChunk
+	assetErr    error
+	assetCalls  []fakeAssetCall
+}
+
+type fakeAssetCall struct {
+	id     kbdoc.DomainID
+	asset  kbdoc.AssetID
+	offset int64
+	max    int64
+}
+
+func (f *fakeKBDocPort) GetAsset(_ context.Context, id kbdoc.DomainID, assetID kbdoc.AssetID, offset, max int64) (kbdoc.AssetChunk, error) {
+	f.assetCalls = append(f.assetCalls, fakeAssetCall{id: id, asset: assetID, offset: offset, max: max})
+	if f.assetErr != nil {
+		return kbdoc.AssetChunk{}, f.assetErr
+	}
+	if len(f.assetChunks) == 0 {
+		return kbdoc.AssetChunk{}, kbdocErr(kbdoc.CodeNotFound)
+	}
+	chunk := f.assetChunks[0]
+	f.assetChunks = f.assetChunks[1:]
+	return chunk, nil
 }
 
 func (f *fakeKBDocPort) ReadSnapshot(_ context.Context, id kbdoc.DomainID, kinds ...kbdoc.DocKind) (kbdoc.Snapshot, error) {
@@ -169,9 +194,9 @@ func TestReadRecapDocMappingAndDecode(t *testing.T) {
 	id := recordingwire.ID("rec-recap")
 	raw := []byte(`{"version":2,"day":"2026-12-18","summary":"done"}`)
 	port := &fakeKBDocPort{part: kbdoc.DocPart{Kind: kbdoc.DocRecap, Content: raw}}
-	m, err := readRecapDoc(port, id)
+	m, err := ReadRecapDoc(port, id)
 	if err != nil {
-		t.Fatalf("readRecapDoc: %v", err)
+		t.Fatalf("ReadRecapDoc: %v", err)
 	}
 	if m.Version != 2 || m.Day != "2026-12-18" || m.Summary != "done" {
 		t.Fatalf("decoded recap %+v", m)
@@ -179,7 +204,7 @@ func TestReadRecapDocMappingAndDecode(t *testing.T) {
 	if port.gotPart != kbdoc.DocRecap || port.snapCalls != 0 {
 		t.Fatalf("recap must use ReadPart(DocRecap), got kind=%q snaps=%d", port.gotPart, port.snapCalls)
 	}
-	if _, err := readRecapDoc(&fakeKBDocPort{partErr: kbdocErr(kbdoc.CodeNotFound)}, id); !errors.Is(err, ErrNotFound) {
+	if _, err := ReadRecapDoc(&fakeKBDocPort{partErr: kbdocErr(kbdoc.CodeNotFound)}, id); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("not-found recap: err %v", err)
 	}
 }
@@ -257,5 +282,161 @@ func TestReadMinutesDocConcurrentRace(t *testing.T) {
 	}
 	for range 16 {
 		<-done
+	}
+}
+
+// ReadAssetDoc pages every chunk of one legacy media asset, concatenates the
+// bytes, keeps the first chunk's MIME type, and asks for MaxAssetBytes per
+// slice at the reported Next offset.
+func TestReadAssetDocPaging(t *testing.T) {
+	id := recordingwire.ID("123e4567-e89b-12d3-a456-426614174000")
+	port := &fakeKBDocPort{assetChunks: []kbdoc.AssetChunk{
+		{Ref: kbdoc.AssetRef{MIME: "image/jpeg"}, Data: []byte("ab"), Next: 2, HasMore: true},
+		{Ref: kbdoc.AssetRef{MIME: "image/jpeg"}, Data: []byte("cd"), HasMore: false},
+	}}
+	mime, data, err := ReadAssetDoc(context.Background(), port, id, "photo-1")
+	if err != nil {
+		t.Fatalf("ReadAssetDoc: %v", err)
+	}
+	if mime != "image/jpeg" || string(data) != "abcd" {
+		t.Fatalf("asset = %q / %q, want image/jpeg / abcd", mime, data)
+	}
+	wantCalls := []fakeAssetCall{
+		{id: kbdoc.DomainID(id), asset: "photo-1", offset: 0, max: kbdoc.MaxAssetBytes},
+		{id: kbdoc.DomainID(id), asset: "photo-1", offset: 2, max: kbdoc.MaxAssetBytes},
+	}
+	if len(port.assetCalls) != len(wantCalls) {
+		t.Fatalf("GetAsset calls = %+v, want %+v", port.assetCalls, wantCalls)
+	}
+	for i := range wantCalls {
+		if port.assetCalls[i] != wantCalls[i] {
+			t.Fatalf("call %d = %+v, want %+v", i, port.assetCalls[i], wantCalls[i])
+		}
+	}
+}
+
+// A single-chunk asset returns directly; the common case must not issue a
+// second paging call.
+func TestReadAssetDocSingleChunk(t *testing.T) {
+	port := &fakeKBDocPort{assetChunks: []kbdoc.AssetChunk{
+		{Ref: kbdoc.AssetRef{MIME: "image/png"}, Data: []byte("png")},
+	}}
+	mime, data, err := ReadAssetDoc(context.Background(), port, "rec", "artifact-2")
+	if err != nil {
+		t.Fatalf("ReadAssetDoc: %v", err)
+	}
+	if mime != "image/png" || string(data) != "png" || len(port.assetCalls) != 1 {
+		t.Fatalf("mime=%q data=%q calls=%d", mime, data, len(port.assetCalls))
+	}
+}
+
+// GetAsset errors propagate untouched so the Core's legacy bridge keeps its
+// kbdoc not-found code and historical deleted sentinel (possibly multi-wrapped)
+// visible to the recording routes.
+func TestReadAssetDocErrors(t *testing.T) {
+	id := recordingwire.ID("123e4567-e89b-12d3-a456-426614174000")
+	if _, _, err := ReadAssetDoc(context.Background(), &fakeKBDocPort{assetErr: kbdocErr(kbdoc.CodeNotFound)}, id, "photo-9"); kbdoc.ErrorCodeOf(err) != kbdoc.CodeNotFound {
+		t.Fatalf("not-found: err=%v code=%q", err, kbdoc.ErrorCodeOf(err))
+	}
+	deleted := &fakeKBDocPort{assetErr: recordingwire.ErrRecordingDeleted}
+	if _, _, err := ReadAssetDoc(context.Background(), deleted, id, "photo-1"); !errors.Is(err, recordingwire.ErrRecordingDeleted) {
+		t.Fatalf("deleted: err=%v does not wrap ErrRecordingDeleted", err)
+	}
+}
+
+// A broken store stub that reports HasMore while Next does not advance must be
+// rejected rather than paging forever.
+func TestReadAssetDocNoAdvanceGuard(t *testing.T) {
+	port := &fakeKBDocPort{assetChunks: []kbdoc.AssetChunk{
+		{Ref: kbdoc.AssetRef{MIME: "image/jpeg"}, Data: []byte("ab"), Next: 0, HasMore: true},
+	}}
+	_, _, err := ReadAssetDoc(context.Background(), port, "rec", "photo-1")
+	if err == nil || !strings.Contains(err.Error(), "did not advance") {
+		t.Fatalf("want no-advance error, got %v", err)
+	}
+	if len(port.assetCalls) != 1 {
+		t.Fatalf("guard must stop after the first chunk, calls=%d", len(port.assetCalls))
+	}
+}
+
+// ReadRecapDoc's remaining error mapping: invalid params maps to ErrNotFound,
+// unavailable propagates with its code, and corrupt JSON is a decode error.
+func TestReadRecapDocFailureMapping(t *testing.T) {
+	id := recordingwire.ID("rec-recap")
+	if _, err := ReadRecapDoc(&fakeKBDocPort{partErr: kbdocErr(kbdoc.CodeInvalidParams)}, id); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("invalid params: want ErrNotFound, got %v", err)
+	}
+	unavailable := &fakeKBDocPort{partErr: kbdocErr(kbdoc.CodeUnavailable)}
+	if _, err := ReadRecapDoc(unavailable, id); errors.Is(err, ErrNotFound) || kbdoc.ErrorCodeOf(err) != kbdoc.CodeUnavailable {
+		t.Fatalf("unavailable must propagate, got %v", err)
+	}
+	if _, err := ReadRecapDoc(&fakeKBDocPort{part: kbdoc.DocPart{Content: []byte("{bad")}}, id); err == nil || errors.Is(err, ErrNotFound) {
+		t.Fatalf("corrupt recap must be a decode error, got %v", err)
+	}
+}
+
+// PhotoTexts projects the photos book into one PhotoText per listed photo,
+// oldest-first, carrying caption/text/note. The historical contract returns nil
+// for an unparseable id, a missing/unreadable book, and an empty photo list.
+func TestEnginePhotoTextsFromBook(t *testing.T) {
+	const id = "123e4567-e89b-12d3-a456-426614174000"
+	raw := []byte(`{"next":3,"photos":[
+		{"n":1,"at":1.0,"caption":"C1","text":"T1","note":"N1"},
+		{"n":2,"at":2.5,"caption":"","text":"T2"}
+	]}`)
+	port := &fakeKBDocPort{book: kbdoc.BookPatch{Book: kbdoc.BookPhotos, Data: raw}}
+	e := &engine{Store: &store{kb: port}}
+	got := e.PhotoTexts(id)
+	if len(got) != 2 {
+		t.Fatalf("PhotoTexts len = %d, want 2: %+v", len(got), got)
+	}
+	if got[0] != (PhotoText{N: 1, At: 1.0, Caption: "C1", Text: "T1", Note: "N1"}) {
+		t.Fatalf("first text %+v", got[0])
+	}
+	if got[1] != (PhotoText{N: 2, At: 2.5, Text: "T2"}) {
+		t.Fatalf("second text %+v", got[1])
+	}
+	if port.gotBook != kbdoc.BookPhotos || port.bookCalls != 1 {
+		t.Fatalf("PhotoTexts must read BookPhotos once, got %q calls=%d", port.gotBook, port.bookCalls)
+	}
+
+	if got := e.PhotoTexts("not-a-uuid"); got != nil {
+		t.Fatalf("invalid id must yield nil, got %+v", got)
+	}
+	if got := (&engine{Store: &store{kb: &fakeKBDocPort{bookErr: kbdocErr(kbdoc.CodeUnavailable)}}}).PhotoTexts(id); got != nil {
+		t.Fatalf("unreadable book must yield nil (historical contract), got %+v", got)
+	}
+	empty := &engine{Store: &store{kb: &fakeKBDocPort{book: kbdoc.BookPatch{Book: kbdoc.BookPhotos, Data: []byte(`{"next":1}`)}}}}
+	if got := empty.PhotoTexts(id); got != nil {
+		t.Fatalf("no photos must yield nil, got %+v", got)
+	}
+}
+
+// The exported Writers facade is the one the module layer calls; it must reach
+// the same engine projection over the core's KBDoc store.
+type photoTextsCore struct {
+	recordingwire.Core
+	kb recordingwire.KBDocStore
+}
+
+func (c photoTextsCore) KBDoc() recordingwire.KBDocStore  { return c.kb }
+func (c photoTextsCore) Provider() recordingwire.Provider { return nil }
+func (c photoTextsCore) Locks() recordingwire.Locks       { return recordingwire.Locks{} }
+func (c photoTextsCore) ReadOnly() bool                   { return false }
+func (c photoTextsCore) Zone() *time.Location             { return time.UTC }
+func (c photoTextsCore) TranscriptionReady() bool         { return false }
+func (c photoTextsCore) EarlierMeetings() bool            { return false }
+func (c photoTextsCore) HasModel() bool                   { return false }
+func (c photoTextsCore) DayRecapClock() (recordingwire.Clock, bool) {
+	return recordingwire.Clock{}, false
+}
+
+func TestWritersPhotoTextsFacade(t *testing.T) {
+	const id = "123e4567-e89b-12d3-a456-426614174000"
+	port := &fakeKBDocPort{book: kbdoc.BookPatch{Book: kbdoc.BookPhotos, Data: []byte(`{"photos":[{"n":7,"text":"seven"}]}`)}}
+	w := New(photoTextsCore{kb: port}, nil)
+	got := w.PhotoTexts(id)
+	if len(got) != 1 || got[0].N != 7 || got[0].Text != "seven" {
+		t.Fatalf("Writers.PhotoTexts = %+v", got)
 	}
 }

@@ -1,6 +1,7 @@
 // Package acceptlanding holds the deterministic, model-free rules behind the
 // acceptance landing guards: goal-vs-delivery alignment, unlanded-delivery
-// follow-up requirement and structured cross-conversation handoff detection.
+// follow-up requirement, structured cross-conversation handoff detection and
+// stale-card topic reply classification/receipt throttling.
 //
 // It is a leaf component: it knows only wire types, closeout parsing and the
 // transcript item shape, never the assistant root Service. The root package

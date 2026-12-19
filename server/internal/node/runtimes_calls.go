@@ -770,12 +770,9 @@ func (n *Node) runtimeHandle(ctx context.Context, h *runtimeConn, method string,
 			return nil, err, true
 		}
 		if h.agent() == agyAgent && st.IsMain && st.RuntimeAssistant && !isInbox && !isGuest {
-			cwd := n.runtimeAssistantCwd(p.SessionID, "", st)
-			profile, err := n.runtimeWriteBoundary(ctx, h, cwd, true)
-			if err != nil {
+			if err := n.applyRuntimeWriteProfile(ctx, h, p.SessionID, "", st, modeParams); err != nil {
 				return nil, err, true
 			}
-			profile.apply(modeParams, h)
 		}
 		if isInbox {
 			cwd := n.runtimeAssistantCwd(p.SessionID, "", st)
@@ -909,9 +906,17 @@ func (n *Node) runtimeHandle(ctx context.Context, h *runtimeConn, method string,
 		}
 		n.invalidateRuntimeReadFlights(p.SessionID)
 		defer n.invalidateRuntimeReadFlights(p.SessionID)
+		sendNowParams := map[string]any{"session_id": p.SessionID, "stop_background": p.StopBackground}
+		if h.agent() == agyAgent && n.state != nil {
+			if st, ok := n.state.get(p.SessionID); ok && st.IsMain && st.RuntimeAssistant && st.Origin != originInbox && st.Guest == nil {
+				if err := n.applyRuntimeWriteProfile(ctx, h, p.SessionID, "", st, sendNowParams); err != nil {
+					return nil, err, true
+				}
+			}
+		}
 		sentAt := time.Now()
 		finishAgy := n.runtimes.agyWorkBegin(h, method, p.SessionID)
-		_, err := call(method, map[string]any{"session_id": p.SessionID, "stop_background": p.StopBackground})
+		_, err := call(method, sendNowParams)
 		finishAgy(err, false)
 		if err != nil {
 			return nil, n.runtimeBackgroundRefusal(ctx, p.SessionID, err), true

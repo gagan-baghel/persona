@@ -56,12 +56,12 @@ func TestCoreTaskSearchNeedsEveryManager(t *testing.T) {
 	connect := func(id, token, epoch string, search, rounds bool) {
 		t.Helper()
 		r := dialRawBusWith(t, srv, token, answer(id))
-		caps := []string{assistantwire.CapabilityConfigOwn, assistantwire.CapabilityTaskContracts, assistantwire.CapabilityTaskReadRoutes}
+		caps := []string{assistantwire.CapabilityConfigOwn, assistantwire.CapabilityTaskContracts, assistantwire.CapabilityTaskReadRoutes, assistantwire.CapabilityTaskWriteRoutes}
 		if search {
 			caps = append(caps, assistantwire.CapabilityTaskSearch)
 		}
 		if rounds {
-			caps = append(caps, assistantwire.CapabilityTaskRounds)
+			caps = append(caps, assistantwire.CapabilityTaskRounds, assistantwire.CapabilityTaskWriteAckV2)
 		}
 		if err := r.call(assistantwire.MethodHello, map[string]any{"id": id, "capabilities": caps}, nil); err != nil {
 			t.Fatal(err)
@@ -101,18 +101,17 @@ func TestCoreTaskSearchNeedsEveryManager(t *testing.T) {
 		t.Fatalf("roster search flags %v, want only %s", got, personal)
 	}
 	for _, m := range roundsRoster() {
-		switch m["id"] {
-		case personal:
-			if m["tasks_rounds_v1"] != true {
-				t.Fatalf("upgraded manager roster %v want tasks_rounds_v1:true", m)
-			}
-		case team:
-			if _, ok := m["tasks_rounds_v1"]; ok {
-				t.Fatalf("older manager roster %v must omit tasks_rounds_v1", m)
+		upgraded := m["id"] == personal
+		for _, key := range []string{"tasks_rounds_v1", "tasks_write_ack_v2"} {
+			_, present := m[key]
+			if present != upgraded || (upgraded && m[key] != true) {
+				t.Fatalf("roster %v: %s present=%v value=%v, want upgraded=%v", m, key, present, m[key], upgraded)
 			}
 		}
 	}
-	if slices.Contains(h.taskContractsFeatures(), assistantwire.CapabilityTaskSearch) || slices.Contains(h.taskContractsFeatures(), assistantwire.CapabilityTaskRounds) {
+	if slices.Contains(h.taskContractsFeatures(), assistantwire.CapabilityTaskSearch) ||
+		slices.Contains(h.taskContractsFeatures(), assistantwire.CapabilityTaskRounds) ||
+		slices.Contains(h.taskContractsFeatures(), assistantwire.CapabilityTaskWriteAckV2) {
 		t.Fatal("a fleet feature was listed while a connected manager lacks it")
 	}
 	for _, manager := range []string{"", team} {
@@ -139,8 +138,8 @@ func TestCoreTaskSearchNeedsEveryManager(t *testing.T) {
 	if got := searching(); !got[personal] || !got[team] {
 		t.Fatalf("roster search flags %v, want both", got)
 	}
-	if !slices.Contains(h.taskContractsFeatures(), assistantwire.CapabilityTaskSearch) || !slices.Contains(h.taskContractsFeatures(), assistantwire.CapabilityTaskRounds) {
-		t.Fatal("tasks_search_v1/tasks_rounds_v1 missing with every manager capable")
+	if !slices.Contains(h.taskContractsFeatures(), assistantwire.CapabilityTaskSearch) || !slices.Contains(h.taskContractsFeatures(), assistantwire.CapabilityTaskRounds) || !slices.Contains(h.taskContractsFeatures(), assistantwire.CapabilityTaskWriteAckV2) {
+		t.Fatal("tasks_search_v1/tasks_rounds_v1/tasks_write_ack_v2 missing with every manager capable")
 	}
 	taskHTTP(t, mux, http.MethodGet, "/api/v1/tasks?filter=closed&q=Release+notes", h.cfg.Token, "", "", "", http.StatusOK)
 	mu.Lock()

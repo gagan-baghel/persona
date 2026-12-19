@@ -146,12 +146,6 @@ func reacted(at time.Time, reaction string) connector.InboxThing {
 	return t
 }
 
-func lastEntry(h *inboxHub, it *InboxItem) InboxChainEntry {
-	h.Service.inbox.mu.Lock()
-	defer h.Service.inbox.mu.Unlock()
-	return it.Chain[len(it.Chain)-1]
-}
-
 // A reply that takes on more work keeps the item open and offers a to-do; nothing is created by itself.
 func TestOwnerReplyPromisingWorkKeepsTheItemOpen(t *testing.T) {
 	h, lark, m, it, at := ownerHub(t, `{"state":"committed","reason":"答应明天","todo":"明天把初稿发给 Alice"}`)
@@ -170,7 +164,7 @@ func TestOwnerReplyPromisingWorkKeepsTheItemOpen(t *testing.T) {
 	if !open || g == nil || g.Kind != SuggestTodo || g.Text != "明天把初稿发给 Alice" {
 		t.Fatalf("open %v, suggestion %+v", open, g)
 	}
-	if e := lastEntry(h, it); e.Kind != ChainHandling || e.Text != "助手建议加一个待办" {
+	if e := lastChain(h, it); e.Kind != ChainHandling || e.Text != "助手建议加一个待办" {
 		t.Fatalf("chain %+v", e)
 	}
 	if in := m.asked(); len(in) != 1 || !strings.Contains(in[0], "我：明天发你") {
@@ -261,7 +255,7 @@ func TestOwnerReplyThatResolvesFilesAndStaysReopened(t *testing.T) {
 	if open || by != "replied" || of != "2" {
 		t.Fatalf("open %v, by %q, settled_of %q", open, by, of)
 	}
-	if e := lastEntry(h, it); e.Kind != ChainSelfReplied || e.Detail != "已答复" {
+	if e := lastChain(h, it); e.Kind != ChainSelfReplied || e.Detail != "已答复" {
 		t.Fatalf("chain %+v", e)
 	}
 
@@ -306,7 +300,7 @@ func TestOwnerReactionAcknowledgesTheRequest(t *testing.T) {
 	if open || by != "replied" || of != "reaction:m1:OK" {
 		t.Fatalf("open %v, by %q, settled_of %q", open, by, of)
 	}
-	if e := lastEntry(h, it); e.Kind != ChainSelfReplied || e.Text != "你在Example里点了表情确认" || e.Detail != "已确认" {
+	if e := lastChain(h, it); e.Kind != ChainSelfReplied || e.Text != "你在Example里点了表情确认" || e.Detail != "已确认" {
 		t.Fatalf("chain %+v", e)
 	}
 	if in := m.asked(); len(in) != 1 || !strings.Contains(in[0], "我：（给 m1 点了表情「OK」）") {
@@ -439,7 +433,7 @@ func TestOwnerReplyWithReplyDraftJudgesAndClearsDraft(t *testing.T) {
 			if sent := h.f.sentToAgents(); len(sent) != 1 || sent[0] != wantPrompt {
 				t.Fatalf("tellSoon NoteClosed deliveries=%q, want [%q]", sent, wantPrompt)
 			}
-			if e := lastEntry(h, it); e.Kind != ChainSelfReplied || e.Detail != "已答复" {
+			if e := lastChain(h, it); e.Kind != ChainSelfReplied || e.Detail != "已答复" {
 				t.Fatalf("chain %+v", e)
 			}
 
@@ -488,7 +482,7 @@ func TestOwnerReplyWithReplyDraftJudgesAndClearsDraft(t *testing.T) {
 		if sent := h.f.sentToAgents(); len(sent) != 1 || sent[0] != wantPrompt {
 			t.Fatalf("tellSoon NoteClosed deliveries=%q, want [%q]", sent, wantPrompt)
 		}
-		if e := lastEntry(h, it); e.Kind != ChainDone || e.By != doneByManager {
+		if e := lastChain(h, it); e.Kind != ChainDone || e.By != doneByManager {
 			t.Fatalf("chain %+v", e)
 		}
 	})
@@ -621,7 +615,7 @@ func TestOwnerReactionWithReplyDraftIsJudged(t *testing.T) {
 			if sent := h.f.sentToAgents(); len(sent) != 1 || sent[0] != wantPrompt {
 				t.Fatalf("tellSoon NoteClosed deliveries=%q, want [%q]", sent, wantPrompt)
 			}
-			if e := lastEntry(h, it); e.Kind != ChainSelfReplied || e.Text != "你在Example里点了表情确认" {
+			if e := lastChain(h, it); e.Kind != ChainSelfReplied || e.Text != "你在Example里点了表情确认" {
 				t.Fatalf("chain %+v", e)
 			}
 			if len(m.asked()) != 1 {

@@ -1,4 +1,4 @@
-import { catalogModelName, modelDisplayName, modelRowDescription, explicitEffort } from '../core/ModelDisplay';
+import { catalogModelName, formatModelSourceDetail, modelDisplayName, modelRowDescription, explicitEffort } from '../core/ModelDisplay';
 import { LengthMetrics } from '@kit.ArkUI';
 import type { ClientModel } from '../models/ClientModel';
 import { ResourceRow } from '../models/Wire';
@@ -94,7 +94,8 @@ export struct AssistantModelSheet {
     if (entry.isDefault && entry.resolved) {
       return tr('rm_default_row_runs').replace('{model}', () => modelDisplayName(entry.resolved));
     }
-    return modelRowDescription(entry.description, entry.id, entry.efforts, tr);
+    const base = modelRowDescription(entry.description, entry.id, entry.efforts, tr);
+    return formatModelSourceDetail(entry.ownedBy, base, (owner: string) => tr('wave61_model_source').replace('{owner}', () => owner));
   }
 
   private handleModelPick(launcherName: string, modelId: string): void {
@@ -225,6 +226,33 @@ export struct AssistantModelSheet {
                   .onClick(() => this.handleUndoPick())
                   .id('assistant.model.undo_pick')
               }.width('100%')
+            }
+
+            if (this.controller.effectiveSetup.picked && this.controller.pickPinned) {
+              Row({ space: Tokens.gap }) {
+                SymbolGlyph($r('sys.symbol.pin'))
+                  .fontSize('15vp')
+                  .fontColor([Colors.link])
+                  .accessibilityLevel('no')
+                Column({ space: 2 }) {
+                  Text(tr('wave61_pick_pin_status_pinned'))
+                    .fontSize(Tokens.typeSize('bodyUi', nativeEnvironment.isCompactSlab))
+                    .minFontScale(Tokens.typeMinScale('bodyUi'))
+                    .maxFontScale(Tokens.typeMaxScale('bodyUi'))
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(Colors.ink)
+                  Text(tr('wave61_pick_pin_hint'))
+                    .fontSize(Tokens.typeSize('label', nativeEnvironment.isCompactSlab))
+                    .minFontScale(Tokens.typeMinScale('label'))
+                    .maxFontScale(Tokens.typeMaxScale('label'))
+                    .fontColor(Colors.secondary)
+                }.alignItems(HorizontalAlign.Start).layoutWeight(1)
+              }
+              .width('100%')
+              .padding(Tokens.inset)
+              .backgroundColor(Colors.sheetCard)
+              .borderRadius(Tokens.radiusControl)
+              .id('assistant.model.pinned_badge')
             }
 
             if (this.controller.missingSavedLauncher) {
@@ -514,7 +542,7 @@ export struct AssistantModelSheet {
                   .width('100%')
                   .onClick(() => this.handleModelPick(this.controller.inspectedLauncher, entry.isDefault ? '' : entry.id))
                   .id('assistant.model.item.' + entry.id)
-                }, (entry: AssistantModelOption) => this.controller.inspectedLauncher + ':' + entry.id + ':' + entry.name + ':' + entry.efforts.join(',') + ':' + entry.description + ':' + entry.resolved + ':' + (this.controller.selectedModelIdFor(this.controller.inspectedLauncher) === (entry.isDefault ? '' : entry.id) ? '1' : '0') + ':' + (this.controller.unavailableModelMap[entry.id] ? 'u' : 'a'))
+                }, (entry: AssistantModelOption) => this.controller.inspectedLauncher + ':' + entry.id + ':' + entry.name + ':' + entry.efforts.join(',') + ':' + entry.description + ':' + (entry.ownedBy || '') + ':' + entry.resolved + ':' + (this.controller.selectedModelIdFor(this.controller.inspectedLauncher) === (entry.isDefault ? '' : entry.id) ? '1' : '0') + ':' + (this.controller.unavailableModelMap[entry.id] ? 'u' : 'a'))
 
                 if (this.activeLauncherOption() && configuredFallback(this.activeLauncherOption()!, this.controller.visibleModels, this.controller.modelsLocked)) {
                   Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {

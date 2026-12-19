@@ -40,7 +40,7 @@ func (s *Service) ownerResultCompactTail(ctx context.Context, t Todo) bool {
 		return false
 	}
 	agents, gone, _, ok := s.ownerResultAgents(ctx, t, turn)
-	if !ok || !taskAgentsSettledCurrent(t, s.proveStoppedAgents(ctx, currentTaskAgents(agents, gone)), gone) {
+	if !ok || !taskAgentsSettledCurrent(t, s.proveStoppedAgents(ctx, t, currentTaskAgents(agents, gone)), gone) {
 		return false
 	}
 	for _, agent := range currentTaskAgents(agents, gone) {

@@ -1,8 +1,7 @@
 // Package loadadmit computes how many new execution-agent slots a computer and a fleet can absorb.
-// It is a pure rule layer: callers supply the machine facts they already read from the resource
-// snapshot, the resolved admission floor and the recent-start reservations. Nothing here performs
-// I/O, reads a clock or keeps per-machine state (except the optional process-wide reservation
-// ledger used by the assistant root package).
+// The rule layer takes machine facts, the resolved admission floor and recent-start reservations;
+// it performs no I/O, reads no clock and keeps no per-machine state (apart from the process-wide
+// reservation ledger used by the assistant root package).
 //
 // The dynamic line is deliberately separate from the existing hard admission lines. The hard
 // lines still decide whether a machine is eligible at all; this package only answers how many
@@ -169,6 +168,7 @@ type Input struct {
 	maxSwapPercent  float64
 	diskFree        *int64
 	workload        string
+	external        ExternalReading
 }
 
 // WithOS sets the lowercase OS name ("darwin" selects the 1.5 macOS load target and swap budget).
@@ -201,6 +201,9 @@ func (in Input) WithSessionMemory(v *int64) Input { in.sessionMemory = v; return
 // WithReservedMemory sets the already-computed startup reservation.
 func (in Input) WithReservedMemory(v int64) Input { in.inFlightMemory = v; return in }
 
+// WithExternalReading adds an optional heavy-job ramp reservation and may carry a fresh host-memory freeze.
+func (in Input) WithExternalReading(v ExternalReading) Input { in.external = v; return in }
+
 // WithSwap sets raw swap bytes.
 func (in Input) WithSwap(used, total int64) Input { in.swapUsed, in.swapTotal = used, total; return in }
 
@@ -219,13 +222,15 @@ func (in Input) WithWorkload(v string) Input { in.workload = v; return in }
 // Result is the slot calculation's intermediate values. Unlimited is used for an unknown CPU or
 // disk reading; Total is the number of slots that may newly start.
 type Result struct {
-	memorySlots int
-	cpuSlots    int
-	diskSlots   int
-	swapFactor  float64
-	load1       float64
-	total       int
-	limitedBy   string
+	memorySlots      int
+	cpuSlots         int
+	diskSlots        int
+	swapFactor       float64
+	load1            float64
+	total            int
+	limitedBy        string
+	externalReserved int64
+	hostBlocked      bool
 }
 
 // MemorySlots is the memory-bottleneck slot count.
@@ -246,8 +251,14 @@ func (r Result) Load1() float64 { return r.load1 }
 // Total is the number of new slots supported.
 func (r Result) Total() int { return r.total }
 
-// LimitedBy names the binding resource ("memory", "cpu" or "disk").
+// LimitedBy names the binding resource ("memory", "cpu", "disk" or "host").
 func (r Result) LimitedBy() string { return r.limitedBy }
+
+// ExternalReservedBytes is the heavy-task ramp reservation included in the memory calculation.
+func (r Result) ExternalReservedBytes() int64 { return r.externalReserved }
+
+// HostBlocked reports whether a fresh host/parent memory sample froze new starts.
+func (r Result) HostBlocked() bool { return r.hostBlocked }
 
 // Slots is a shorthand for Evaluate(in).Total().
 func Slots(in Input) int { return Evaluate(in).Total() }
@@ -263,7 +274,7 @@ func Evaluate(in Input) Result {
 	} else if floor < 0 {
 		floor = 0
 	}
-	reserved := max(in.inFlightMemory, in.reservedMemory, 0)
+	reserved := saturatingAdd(max(in.inFlightMemory, in.reservedMemory, 0), in.external.HeavyReservedBytes())
 	mem := MemorySlots(in.available, floor, reserved, SessionBudget(in.workload, in.sessionMemory))
 
 	load, hasLoad := smoothedLoad(in)
@@ -297,24 +308,31 @@ func Evaluate(in Input) Result {
 		// combination with a non-positive memory budget.
 		total = 0
 	}
+	hostBlocked := in.external.HostBlocked()
+	if hostBlocked {
+		total, limited = 0, "host"
+	}
 	return Result{memorySlots: mem, cpuSlots: cpu, diskSlots: disk, swapFactor: factor,
-		load1: load, total: total, limitedBy: limited}
+		load1: load, total: total, limitedBy: limited, externalReserved: in.external.HeavyReservedBytes(),
+		hostBlocked: hostBlocked}
 }
 
 // UnlimitedSlots is the sentinel used when a resource does not report a reading.
 const UnlimitedSlots = 1 << 20
 
 // MemorySlots returns floor((available-floor-reserved)/perSlot), clamped at zero. perSlot must be
-// positive; an invalid budget yields zero rather than a division by zero.
+// positive; an invalid budget yields zero rather than a division by zero. Subtraction is staged so extreme
+// reservations or a negative available reading can never underflow into a huge positive slot count.
 func MemorySlots(available, floor, reserved, perSlot int64) int {
-	if perSlot <= 0 {
+	if perSlot <= 0 || available <= max(floor, 0) {
 		return 0
 	}
-	headroom := available - max(floor, 0) - max(reserved, 0)
-	if headroom <= 0 {
+	rem := available - max(floor, 0)
+	reserved = max(reserved, 0)
+	if rem <= reserved {
 		return 0
 	}
-	return int(headroom / perSlot)
+	return int((rem - reserved) / perSlot)
 }
 
 // CPUSlots returns floor((cores*targetLoad-load)/perSlot), clamped at zero. A nil/unreported load
@@ -574,9 +592,9 @@ func ReservationBytes(starts []Start, now time.Time) int64 {
 			continue
 		}
 		if st.memoryBytes > 0 {
-			total += st.memoryBytes
+			total = saturatingAdd(total, st.memoryBytes)
 		} else {
-			total += SessionBudget(st.workload, nil)
+			total = saturatingAdd(total, SessionBudget(st.workload, nil))
 		}
 	}
 	return total

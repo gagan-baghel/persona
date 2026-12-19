@@ -3,6 +3,7 @@ package assistant
 import (
 	"context"
 
+	"github.com/nwverse/persona/server/internal/assistant/archiveread"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -67,7 +68,7 @@ func endedOnItsOwn(c proto.Session) bool {
 		return false
 	case c.Status != proto.StatusOffline || c.PaneID != "" || c.Capabilities == nil:
 		return false
-	case c.PendingInteractions > 0 || agentCloseBusy(c):
+	case c.PendingInteractions > 0 || archiveread.CloseBusy(c):
 		return false
 	}
 	switch c.Agent {

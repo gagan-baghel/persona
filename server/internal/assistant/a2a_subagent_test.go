@@ -680,8 +680,8 @@ func TestSubagentCheckedRetainsArchivedAcrossPublishAndRefresh(t *testing.T) {
 			t.Fatalf("decoratedApart leaked archived row %s into shown", row.SessionID)
 		}
 	}
-	if len(archived.rows) != 3 || len(archived.keys) != 3 {
-		t.Fatalf("archived partition = %d rows / %d keys, want 3 / 3", len(archived.rows), len(archived.keys))
+	if len(archived.Rows) != 3 || len(archived.Keys) != 3 {
+		t.Fatalf("archived partition = %d rows / %d keys, want 3 / 3", len(archived.Rows), len(archived.Keys))
 	}
 	// Archived cross-machine row must NOT enter foldMeta or crossParents during decoratedApart.
 	s.fleet.foldMu.Lock()

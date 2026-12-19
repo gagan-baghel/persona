@@ -47,8 +47,8 @@ func TestTokenStoreOutageIsNotRevocation(t *testing.T) {
 		t.Helper()
 		w := securityRequest(mux, "GET", "/api/v1/machines", tok, "", source, true)
 		requireCode(t, w, status, code)
-		if (status == 401) != (w.Header().Get("X-Persona-Auth") == "rejected") || (status == 503 && (w.Header().Get("Retry-After") == "" || strings.Contains(w.Body.String(), "invalid token"))) {
-			t.Fatalf("wrong auth marker or 503 wording for %d: marker=%q headers=%v body=%s", status, w.Header().Get("X-Persona-Auth"), w.Header(), w.Body.String())
+		if (status == 401) != (w.Header().Get("X-Persona-Auth") == "rejected") || (status == 401 && (!strings.HasPrefix(w.Header().Get("Content-Type"), "application/json") || w.Header().Get("X-Request-Id") == "")) || (status == 503 && (w.Header().Get("Retry-After") == "" || strings.Contains(w.Body.String(), "invalid token"))) {
+			t.Fatalf("wrong auth marker, 401 JSON/request-id headers or 503 wording for %d: marker=%q request=%q content-type=%q headers=%v body=%s", status, w.Header().Get("X-Persona-Auth"), w.Header().Get("X-Request-Id"), w.Header().Get("Content-Type"), w.Header(), w.Body.String())
 		}
 	}
 

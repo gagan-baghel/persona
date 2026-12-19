@@ -34,6 +34,7 @@ import {
   requiresAutonomousConfirmation
 } from '../core/LabsSettings';
 import { Tokens } from '../design/Tokens';
+import { Symbols } from '../design/Symbols';
 import { NativeEnvironment, nativeEnvironment } from '../platform/NativeEnvironment';
 import { Colors } from '../design/Colors';
 import { ButtonStyles, SelectStyles } from '../design/Controls';
@@ -71,6 +72,16 @@ import { CollabGroupsStatusCard } from './CollabGroupsStatusCard';
 import { DeliveryGateAuthStatusNotice } from './DeliveryGateAuthNotice';
 import { DiscoveredLaunchersSection } from './SettingsV2Subpages';
 import { AutonomyAuditSheet } from './AutonomyAuditSheet';
+import {
+  ModelSwitchSource,
+  ModelSwitchSourceModel,
+  ModelSwitchSkippedEntry
+} from '../core/ModelSwitchAll';
+import {
+  ModelSwitchBalancedPick,
+  ModelSwitchDirectionLeadRow,
+  ModelSwitchAllModel
+} from '../models/ModelSwitchAllModel';
 
 @ComponentV2
 export struct PhoneAgentSettingsPage {
@@ -100,16 +111,30 @@ export struct PhoneAgentSettingsPage {
   @Local private deliveryGateSaving:boolean = false;
   @Local private deliveryGateError:string = '';
   @Local private githubAuthFallback:NormalizedGitHubAuthStatus | null = null;
+  @Local private switchAllModel: ModelSwitchAllModel = new ModelSwitchAllModel();
+  @Local private switchAllExpanded: boolean = false;
   private githubAuthSeq:number = 0;
   private lastGithubAuthKey:string = '';
 
   aboutToAppear():void {
     this.govMounted = true;
     this.notice.load(this.getUIContext().getHostContext());
+    this.switchAllModel.syncOwner(this.model);
     this.open();
   }
-  aboutToDisappear():void { this.govMounted = false; this.githubAuthSeq++; this.textDraft.close(); this.form.close(); }
+  aboutToDisappear():void { this.govMounted = false; this.githubAuthSeq++; this.textDraft.close(); this.form.close(); this.switchAllModel.close(); }
   @Monitor('page','model.profile','model.connected') reset():void { this.open(); }
+  @Monitor('model', 'model.connected', 'model.profile', 'model.rosterDefaultId')
+  onSwitchAllOwnerChanged(): void {
+    if (!this.govMounted) return;
+    this.switchAllModel.syncOwner(this.model);
+    if (this.page === 'phone_agent_followup' && this.model.connected && !this.model.demo) {
+      void this.switchAllModel.loadCatalogMeta(this.model);
+      if (this.switchAllExpanded) {
+        void this.switchAllModel.loadAll(this.model, false);
+      }
+    }
+  }
   @Monitor('form.data')
   onFormDataChanged():void {
     if (!this.govMounted || this.page !== 'phone_agent_followup') return;
@@ -130,6 +155,16 @@ export struct PhoneAgentSettingsPage {
     this.ownerContext=current; this.draft=''; this.folderAction='block';
     this.policyError = ''; this.promptSlimError = ''; this.readSettingsError = '';
     this.deliveryGateError = ''; this.githubAuthFallback = null; this.lastGithubAuthKey = ''; this.githubAuthSeq++;
+    this.switchAllModel.syncOwner(this.model);
+    if (this.page !== 'phone_agent_followup') {
+      this.switchAllExpanded = false;
+      this.switchAllModel.close();
+    } else if (this.model.connected && !this.model.demo) {
+      void this.switchAllModel.loadCatalogMeta(this.model);
+      if (this.switchAllExpanded) {
+        void this.switchAllModel.loadAll(this.model, false);
+      }
+    }
     if (!this.model.connected) { this.form.close(); this.form.error='offline'; return; }
     this.form.open(this.model,this.page,machine || (sameOwner ? this.form.machine : '')).catch(() => undefined);
     if (this.page === 'phone_agent_followup' && !this.model.demo) {
@@ -595,6 +630,658 @@ export struct PhoneAgentSettingsPage {
         .maxFontScale(Tokens.typeMaxScale('caption'))
         .fontColor(Colors.secondary).width('100%')
     }.width('100%').alignItems(HorizontalAlign.Start).padding({left:15,right:12,top:8,bottom:8})
+  }
+
+  private toggleSwitchAllExpanded(): void {
+    Haptics.tap();
+    const next = !this.switchAllExpanded;
+    this.switchAllExpanded = next;
+    if (next) {
+      void this.switchAllModel.loadAll(this.model, false);
+    } else {
+      this.switchAllModel.close();
+    }
+  }
+
+  private switchAllPinnedBadgeText(): string {
+    const dirs = this.switchAllModel.pinnedDirectionsCount;
+    const convs = this.switchAllModel.pinnedConversationsCount;
+    if (dirs <= 0 && convs <= 0) return '';
+    if (dirs > 0 && convs > 0) {
+      return tr('wave61_switch_all_pinned_both')
+        .replace('{dirs}', String(dirs))
+        .replace('{convs}', String(convs));
+    }
+    if (dirs > 0) {
+      return tr('wave61_switch_all_pinned_dirs').replace('{dirs}', String(dirs));
+    }
+    return tr('wave61_switch_all_pinned_convs').replace('{convs}', String(convs));
+  }
+
+  private switchAllSourceStatusText(src: ModelSwitchSource): string {
+    const parts: string[] = [];
+    if (src.health !== 'ok') {
+      if (src.healthNote) {
+        parts.push(src.healthNote);
+      } else if (src.health === 'limited') {
+        parts.push(tr('wave61_health_limited'));
+      } else if (src.health === 'down') {
+        parts.push(tr('wave61_health_down'));
+      } else {
+        parts.push(tr('wave61_health_unknown'));
+      }
+    }
+    if (src.quotaLeftPercent !== undefined) {
+      parts.push(tr('wave61_quota_left').replace('{pct}', String(src.quotaLeftPercent)));
+    }
+    return parts.join(' · ');
+  }
+
+  private isSwitchAllBalancedPicked(provider: string): boolean {
+    return this.switchAllModel.balancedPicks.some((p: ModelSwitchBalancedPick) => p.provider === provider);
+  }
+
+  private resolveSwitchAllMessage(code: string): string {
+    if (!code) return '';
+    if (code === 'request_failed' || code.startsWith('wave61_')) return tr(code);
+    return code;
+  }
+
+  private async refreshSwitchAllCatalog(): Promise<void> {
+    await this.switchAllModel.loadCatalogMeta(this.model);
+    this.model.refreshAssistantSettings().catch(() => undefined);
+  }
+
+  private runSwitchAllPreview(): void {
+    Haptics.tap();
+    void this.switchAllModel.runPreview(
+      this.model,
+      this.switchAllModel.inheritanceRevision,
+      async (): Promise<void> => { await this.refreshSwitchAllCatalog(); }
+    );
+  }
+
+  private runSwitchAllApply(): void {
+    Haptics.tap();
+    void this.switchAllModel.runApply(
+      this.model,
+      this.switchAllModel.previewRevision,
+      async (): Promise<void> => { await this.refreshSwitchAllCatalog(); }
+    ).then((ok: boolean) => {
+      if (ok) {
+        toastCenter.success(tr('wave61_switch_all_applied'));
+      } else if (this.switchAllModel.applyError) {
+        toastCenter.error(this.resolveSwitchAllMessage(this.switchAllModel.applyError));
+      }
+    });
+  }
+
+  private runSwitchAllUndo(): void {
+    Haptics.tap();
+    void this.switchAllModel.runUndo(
+      this.model,
+      async (): Promise<void> => { await this.refreshSwitchAllCatalog(); }
+    ).then((ok: boolean) => {
+      if (ok) {
+        toastCenter.success(tr('wave61_switch_all_undone'));
+      } else if (this.switchAllModel.undoError) {
+        toastCenter.error(this.resolveSwitchAllMessage(this.switchAllModel.undoError));
+      }
+    });
+  }
+
+  private toggleSwitchAllPinForLead(row: ModelSwitchDirectionLeadRow): void {
+    Haptics.tap();
+    if (row.pin !== null) {
+      void this.switchAllModel.clearDirectionPin(this.model, row.directionId, row.ownerGeneration);
+      return;
+    }
+    const target = this.switchAllModel.eligibleSelectedPinTarget();
+    if (!target) return;
+    void this.switchAllModel.saveDirectionPin(
+      this.model,
+      row.directionId,
+      target.provider,
+      this.switchAllModel.model,
+      this.switchAllModel.effort,
+      row.ownerGeneration
+    );
+  }
+
+  @Builder
+  private modelSwitchAllCard() {
+    Column({ space: Tokens.spaceM }) {
+      Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
+        Row({ space: Tokens.gap }) {
+          Column({ space: 2 }) {
+            Text(tr('wave61_switch_all_title'))
+              .fontSize(Tokens.typeSize('cardTitle', this.environment.isCompactSlab))
+              .minFontScale(Tokens.typeMinScale('cardTitle'))
+              .maxFontScale(Tokens.typeMaxScale('cardTitle'))
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Colors.ink)
+            Text(this.switchAllPinnedBadgeText() || tr('wave61_switch_all_summary'))
+              .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+              .minFontScale(Tokens.typeMinScale('caption'))
+              .maxFontScale(Tokens.typeMaxScale('caption'))
+              .fontColor(Colors.secondary)
+          }
+          .alignItems(HorizontalAlign.Start)
+          .layoutWeight(1)
+
+          SymbolGlyph(this.switchAllExpanded ? Symbols.down : Symbols.expand)
+            .fontSize('14vp')
+            .fontColor([Colors.secondary])
+            .accessibilityLevel('no')
+        }
+        .width('100%')
+      }
+      .padding(0)
+      .backgroundColor(Color.Transparent)
+      .constraintSize({ minHeight: Tokens.touch })
+      .width('100%')
+      .onClick(() => this.toggleSwitchAllExpanded())
+      .id('settings.model_switch_all.toggle')
+
+      if (!this.switchAllExpanded && (this.switchAllModel.applied !== null || this.switchAllModel.undone || this.switchAllModel.undoError !== '' || this.switchAllModel.applyError !== '')) {
+        Column({ space: Tokens.spaceXs }) {
+          if (this.switchAllModel.applied !== null || this.switchAllModel.undone) {
+            Row({ space: Tokens.gap }) {
+              Text(tr(this.switchAllModel.undone ? 'wave61_switch_all_undone' : 'wave61_switch_all_applied'))
+                .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+                .minFontScale(Tokens.typeMinScale('caption'))
+                .maxFontScale(Tokens.typeMaxScale('caption'))
+                .fontColor(Colors.positive)
+                .layoutWeight(1)
+              if (this.switchAllModel.canUndo()) {
+                Button(tr('wave61_switch_all_undo'), { type: ButtonType.Capsule })
+                  .constraintSize({ minHeight: Tokens.controlBar })
+                  .backgroundColor(Colors.control)
+                  .fontColor(Colors.ink)
+                  .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+                  .minFontScale(Tokens.typeMinScale('caption'))
+                  .maxFontScale(Tokens.typeMaxScale('caption'))
+                  .onClick(() => this.runSwitchAllUndo())
+                  .id('settings.model_switch_all.undo_collapsed')
+              }
+            }
+            .width('100%')
+          }
+          if (this.switchAllModel.applyError) {
+            Text(this.resolveSwitchAllMessage(this.switchAllModel.applyError))
+              .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+              .minFontScale(Tokens.typeMinScale('caption'))
+              .maxFontScale(Tokens.typeMaxScale('caption'))
+              .fontColor(Colors.danger)
+              .width('100%')
+              .id('settings.model_switch_all.apply_error_collapsed')
+          }
+          if (this.switchAllModel.undoError) {
+            Text(this.resolveSwitchAllMessage(this.switchAllModel.undoError))
+              .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+              .minFontScale(Tokens.typeMinScale('caption'))
+              .maxFontScale(Tokens.typeMaxScale('caption'))
+              .fontColor(Colors.danger)
+              .width('100%')
+              .id('settings.model_switch_all.undo_error_collapsed')
+          }
+        }.width('100%').alignItems(HorizontalAlign.Start)
+      }
+
+      if (this.switchAllExpanded) {
+        if (this.switchAllModel.loadingSources && !this.switchAllModel.sourcesLoaded) {
+          Row({ space: Tokens.gap }) {
+            LoadingProgress().width(16).height(16).color(Colors.secondary)
+            Text(tr('loading'))
+              .fontSize(Tokens.typeSize('secondary', this.environment.isCompactSlab))
+              .minFontScale(Tokens.typeMinScale('secondary'))
+              .maxFontScale(Tokens.typeMaxScale('secondary'))
+              .fontColor(Colors.secondary)
+          }.width('100%')
+        } else if (!this.switchAllModel.sourcesLoaded) {
+          Column({ space: Tokens.spaceS }) {
+            Text(this.resolveSwitchAllMessage(this.switchAllModel.error || 'request_failed'))
+              .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+              .minFontScale(Tokens.typeMinScale('caption'))
+              .maxFontScale(Tokens.typeMaxScale('caption'))
+              .fontColor(Colors.danger)
+              .width('100%')
+            Button(tr('retry'), { type: ButtonType.Capsule })
+              .constraintSize({ minHeight: Tokens.controlBar })
+              .backgroundColor(Colors.control)
+              .fontColor(Colors.ink)
+              .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+              .minFontScale(Tokens.typeMinScale('caption'))
+              .maxFontScale(Tokens.typeMaxScale('caption'))
+              .onClick(() => {
+                void this.switchAllModel.loadCatalogMeta(this.model);
+                void this.switchAllModel.loadAll(this.model, true);
+              })
+              .id('settings.model_switch_all.retry_sources')
+          }.width('100%').alignItems(HorizontalAlign.Start)
+        } else {
+          if (this.switchAllModel.balancedSupported) {
+            Row({ space: Tokens.gap }) {
+              Button(tr('wave61_switch_all_mode_single'), { type: ButtonType.Capsule })
+                .constraintSize({ minHeight: Tokens.controlBar })
+                .padding({ left: Tokens.spaceM, right: Tokens.spaceM })
+                .backgroundColor(this.switchAllModel.mode === 'single' ? Colors.action : Colors.control)
+                .fontColor(this.switchAllModel.mode === 'single' ? Colors.onAction : Colors.ink)
+                .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+                .minFontScale(Tokens.typeMinScale('caption'))
+                .maxFontScale(Tokens.typeMaxScale('caption'))
+                .enabled(!this.switchAllModel.choicesLocked())
+                .onClick(() => this.switchAllModel.setMode('single'))
+                .id('settings.model_switch_all.mode.single')
+              Button(tr('wave61_switch_all_mode_balanced'), { type: ButtonType.Capsule })
+                .constraintSize({ minHeight: Tokens.controlBar })
+                .padding({ left: Tokens.spaceM, right: Tokens.spaceM })
+                .backgroundColor(this.switchAllModel.mode === 'balanced' ? Colors.action : Colors.control)
+                .fontColor(this.switchAllModel.mode === 'balanced' ? Colors.onAction : Colors.ink)
+                .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+                .minFontScale(Tokens.typeMinScale('caption'))
+                .maxFontScale(Tokens.typeMaxScale('caption'))
+                .enabled(!this.switchAllModel.choicesLocked())
+                .onClick(() => this.switchAllModel.setMode('balanced'))
+                .id('settings.model_switch_all.mode.balanced')
+            }.width('100%')
+          }
+
+          Column({ space: Tokens.spaceXs }) {
+            Text(tr(this.switchAllModel.isBalanced() ? 'wave61_switch_all_balanced_hint' : 'wave61_switch_all_source_label'))
+              .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+              .minFontScale(Tokens.typeMinScale('caption'))
+              .maxFontScale(Tokens.typeMaxScale('caption'))
+              .fontColor(Colors.secondary)
+            Flex({
+              wrap: FlexWrap.Wrap,
+              alignItems: ItemAlign.Center,
+              alignContent: FlexAlign.Center,
+              space: { main: LengthMetrics.vp(Tokens.spaceXs), cross: LengthMetrics.vp(Tokens.spaceXs) }
+            }) {
+              ForEach(this.switchAllModel.sources, (src: ModelSwitchSource) => {
+                Button(
+                  this.switchAllSourceStatusText(src) ? src.name + ' · ' + this.switchAllSourceStatusText(src) : src.name,
+                  { type: ButtonType.Capsule }
+                )
+                  .constraintSize({ minHeight: Tokens.controlBar })
+                  .padding({ left: Tokens.spaceM, right: Tokens.spaceM })
+                  .backgroundColor((this.switchAllModel.isBalanced() ? this.isSwitchAllBalancedPicked(src.provider) : this.switchAllModel.provider === src.provider) ? Colors.action : Colors.control)
+                  .fontColor((this.switchAllModel.isBalanced() ? this.isSwitchAllBalancedPicked(src.provider) : this.switchAllModel.provider === src.provider) ? Colors.onAction : Colors.ink)
+                  .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+                  .minFontScale(Tokens.typeMinScale('caption'))
+                  .maxFontScale(Tokens.typeMaxScale('caption'))
+                  .enabled(!this.switchAllModel.choicesLocked())
+                  .onClick(() => {
+                    Haptics.selection();
+                    if (this.switchAllModel.isBalanced()) {
+                      this.switchAllModel.toggleBalancedSource(src.provider);
+                    } else {
+                      this.switchAllModel.pickSource(src.provider);
+                    }
+                  })
+                  .id('settings.model_switch_all.source.' + src.provider)
+              }, (src: ModelSwitchSource) => src.provider + ':' + src.health + ':' + (this.switchAllModel.isBalanced() ? (this.isSwitchAllBalancedPicked(src.provider) ? 'b1' : 'b0') : (this.switchAllModel.provider === src.provider ? 's1' : 's0')))
+            }.width('100%')
+          }.alignItems(HorizontalAlign.Start).width('100%')
+
+          if (!this.switchAllModel.isBalanced() && this.switchAllModel.availableModels().length > 0) {
+            Column({ space: Tokens.spaceXs }) {
+              Text(tr('model'))
+                .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+                .minFontScale(Tokens.typeMinScale('caption'))
+                .maxFontScale(Tokens.typeMaxScale('caption'))
+                .fontColor(Colors.secondary)
+              Flex({
+                wrap: FlexWrap.Wrap,
+                alignItems: ItemAlign.Center,
+                alignContent: FlexAlign.Center,
+                space: { main: LengthMetrics.vp(Tokens.spaceXs), cross: LengthMetrics.vp(Tokens.spaceXs) }
+              }) {
+                Button(tr('rm_default_row'), { type: ButtonType.Capsule })
+                  .constraintSize({ minHeight: Tokens.controlBar })
+                  .padding({ left: Tokens.spaceM, right: Tokens.spaceM })
+                  .backgroundColor(this.switchAllModel.model === '' ? Colors.action : Colors.control)
+                  .fontColor(this.switchAllModel.model === '' ? Colors.onAction : Colors.ink)
+                  .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+                  .minFontScale(Tokens.typeMinScale('caption'))
+                  .maxFontScale(Tokens.typeMaxScale('caption'))
+                  .enabled(!this.switchAllModel.choicesLocked())
+                  .onClick(() => this.switchAllModel.pickModel(''))
+                ForEach(this.switchAllModel.availableModels(), (m: ModelSwitchSourceModel) => {
+                  Button(m.name || m.id, { type: ButtonType.Capsule })
+                    .constraintSize({ minHeight: Tokens.controlBar })
+                    .padding({ left: Tokens.spaceM, right: Tokens.spaceM })
+                    .backgroundColor(this.switchAllModel.model === m.id ? Colors.action : Colors.control)
+                    .fontColor(this.switchAllModel.model === m.id ? Colors.onAction : Colors.ink)
+                    .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+                    .minFontScale(Tokens.typeMinScale('caption'))
+                    .maxFontScale(Tokens.typeMaxScale('caption'))
+                    .enabled(!this.switchAllModel.choicesLocked())
+                    .onClick(() => this.switchAllModel.pickModel(m.id))
+                }, (m: ModelSwitchSourceModel) => m.id + ':' + (this.switchAllModel.model === m.id ? '1' : '0'))
+              }.width('100%')
+            }.alignItems(HorizontalAlign.Start).width('100%')
+          }
+
+          if (!this.switchAllModel.isBalanced() && this.switchAllModel.availableEfforts().length > 0) {
+            Row({ space: Tokens.spaceXs }) {
+              Button(tr('rm_effort_default'), { type: ButtonType.Capsule })
+                .constraintSize({ minHeight: Tokens.controlBar })
+                .backgroundColor(this.switchAllModel.effort === '' ? Colors.action : Colors.control)
+                .fontColor(this.switchAllModel.effort === '' ? Colors.onAction : Colors.ink)
+                .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+                .minFontScale(Tokens.typeMinScale('caption'))
+                .maxFontScale(Tokens.typeMaxScale('caption'))
+                .enabled(!this.switchAllModel.choicesLocked())
+                .onClick(() => this.switchAllModel.pickEffort(''))
+              ForEach(this.switchAllModel.availableEfforts(), (ef: string) => {
+                Button(ef, { type: ButtonType.Capsule })
+                  .constraintSize({ minHeight: Tokens.controlBar })
+                  .backgroundColor(this.switchAllModel.effort === ef ? Colors.action : Colors.control)
+                  .fontColor(this.switchAllModel.effort === ef ? Colors.onAction : Colors.ink)
+                  .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+                  .minFontScale(Tokens.typeMinScale('caption'))
+                  .maxFontScale(Tokens.typeMaxScale('caption'))
+                  .enabled(!this.switchAllModel.choicesLocked())
+                  .onClick(() => this.switchAllModel.pickEffort(ef))
+              }, (ef: string) => ef + ':' + (this.switchAllModel.effort === ef ? '1' : '0'))
+            }.width('100%')
+          }
+
+          if (this.switchAllModel.backgroundOptInSupported) {
+            Row({ space: Tokens.gap }) {
+              Text(tr('wave61_switch_all_include_background'))
+                .fontSize(Tokens.typeSize('secondary', this.environment.isCompactSlab))
+                .minFontScale(Tokens.typeMinScale('secondary'))
+                .maxFontScale(Tokens.typeMaxScale('secondary'))
+                .fontColor(Colors.ink)
+                .layoutWeight(1)
+              Toggle({ type: ToggleType.Switch, isOn: this.switchAllModel.includeBackground })
+                .enabled(!this.switchAllModel.choicesLocked())
+                .onChange((isOn: boolean) => this.switchAllModel.setIncludeBackground(isOn))
+                .id('settings.model_switch_all.include_background')
+            }.width('100%').constraintSize({ minHeight: Tokens.touch })
+          }
+
+          if (this.switchAllModel.needsLegacyBackgroundConfirmation()) {
+            Row({ space: Tokens.gap }) {
+              Text(tr('wave61_switch_all_legacy_bg_confirm'))
+                .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+                .minFontScale(Tokens.typeMinScale('caption'))
+                .maxFontScale(Tokens.typeMaxScale('caption'))
+                .fontColor(Colors.needs)
+                .layoutWeight(1)
+              Toggle({ type: ToggleType.Switch, isOn: this.switchAllModel.legacyBackgroundConfirmed })
+                .enabled(!this.switchAllModel.choicesLocked())
+                .onChange((isOn: boolean) => this.switchAllModel.confirmLegacyBackgroundSwitch(isOn))
+                .id('settings.model_switch_all.legacy_bg_confirm')
+            }
+            .width('100%')
+            .padding(Tokens.spaceSm)
+            .backgroundColor(Colors.needsWash)
+            .borderRadius(Tokens.radiusControl)
+          }
+
+          Row({ space: Tokens.gap }) {
+            Text(tr('wave61_switch_all_include_overrides'))
+              .fontSize(Tokens.typeSize('secondary', this.environment.isCompactSlab))
+              .minFontScale(Tokens.typeMinScale('secondary'))
+              .maxFontScale(Tokens.typeMaxScale('secondary'))
+              .fontColor(Colors.ink)
+              .layoutWeight(1)
+            Toggle({ type: ToggleType.Switch, isOn: this.switchAllModel.includeOverrides })
+              .enabled(!this.switchAllModel.choicesLocked())
+              .onChange((isOn: boolean) => this.switchAllModel.setIncludeOverrides(isOn))
+              .id('settings.model_switch_all.include_overrides')
+          }.width('100%').constraintSize({ minHeight: Tokens.touch })
+
+          if (this.switchAllModel.isBalanced()) {
+            Row({ space: Tokens.gap }) {
+              Column({ space: 2 }) {
+                Text(tr('wave61_switch_all_include_tiers'))
+                  .fontSize(Tokens.typeSize('secondary', this.environment.isCompactSlab))
+                  .minFontScale(Tokens.typeMinScale('secondary'))
+                  .maxFontScale(Tokens.typeMaxScale('secondary'))
+                  .fontColor(Colors.ink)
+                Text(tr('wave61_switch_all_balanced_tiers_included'))
+                  .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+                  .minFontScale(Tokens.typeMinScale('caption'))
+                  .maxFontScale(Tokens.typeMaxScale('caption'))
+                  .fontColor(Colors.secondary)
+              }.alignItems(HorizontalAlign.Start).layoutWeight(1)
+              Toggle({ type: ToggleType.Switch, isOn: true })
+                .enabled(false)
+                .id('settings.model_switch_all.include_tiers_balanced')
+            }.width('100%').constraintSize({ minHeight: Tokens.touch })
+          } else {
+            Row({ space: Tokens.gap }) {
+              Text(tr('wave61_switch_all_include_tiers'))
+                .fontSize(Tokens.typeSize('secondary', this.environment.isCompactSlab))
+                .minFontScale(Tokens.typeMinScale('secondary'))
+                .maxFontScale(Tokens.typeMaxScale('secondary'))
+                .fontColor(Colors.ink)
+                .layoutWeight(1)
+              Toggle({ type: ToggleType.Switch, isOn: this.switchAllModel.includeTiers })
+                .enabled(!this.switchAllModel.choicesLocked())
+                .onChange((isOn: boolean) => this.switchAllModel.setIncludeTiers(isOn))
+                .id('settings.model_switch_all.include_tiers')
+            }.width('100%').constraintSize({ minHeight: Tokens.touch })
+          }
+
+          Row({ space: Tokens.gap }) {
+            Text(tr('wave61_switch_all_follow_defaults'))
+              .fontSize(Tokens.typeSize('secondary', this.environment.isCompactSlab))
+              .minFontScale(Tokens.typeMinScale('secondary'))
+              .maxFontScale(Tokens.typeMaxScale('secondary'))
+              .fontColor(Colors.ink)
+              .layoutWeight(1)
+            Toggle({ type: ToggleType.Switch, isOn: this.switchAllModel.followDefaults })
+              .enabled(!this.switchAllModel.choicesLocked())
+              .onChange((isOn: boolean) => this.switchAllModel.setFollowDefaults(isOn))
+              .id('settings.model_switch_all.follow_defaults')
+          }.width('100%').constraintSize({ minHeight: Tokens.touch })
+
+          Row({ space: Tokens.gap }) {
+            Button(this.switchAllModel.busy === 'preview' ? tr('loading') : tr('wave61_switch_all_preview'), { type: ButtonType.Capsule })
+              .constraintSize({ minHeight: Tokens.touch })
+              .backgroundColor(Colors.control)
+              .fontColor(Colors.ink)
+              .fontSize(Tokens.typeSize('buttonSecondary', this.environment.isCompactSlab))
+              .minFontScale(Tokens.typeMinScale('buttonSecondary'))
+              .maxFontScale(Tokens.typeMaxScale('buttonSecondary'))
+              .layoutWeight(1)
+              .enabled(this.switchAllModel.busy === '' && this.switchAllModel.canPreview())
+              .onClick(() => this.runSwitchAllPreview())
+              .id('settings.model_switch_all.preview')
+            Button(this.switchAllModel.busy === 'apply' ? tr('loading') : tr('wave61_switch_all_apply'), { type: ButtonType.Capsule })
+              .constraintSize({ minHeight: Tokens.touch })
+              .backgroundColor(Colors.action)
+              .fontColor(Colors.onAction)
+              .fontSize(Tokens.typeSize('buttonPrimary', this.environment.isCompactSlab))
+              .minFontScale(Tokens.typeMinScale('buttonPrimary'))
+              .maxFontScale(Tokens.typeMaxScale('buttonPrimary'))
+              .layoutWeight(1)
+              .enabled(this.switchAllModel.canApply())
+              .onClick(() => this.runSwitchAllApply())
+              .id('settings.model_switch_all.apply')
+          }.width('100%')
+
+          if (this.switchAllModel.error) {
+            Text(this.resolveSwitchAllMessage(this.switchAllModel.error))
+              .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+              .minFontScale(Tokens.typeMinScale('caption'))
+              .maxFontScale(Tokens.typeMaxScale('caption'))
+              .fontColor(Colors.danger)
+              .width('100%')
+          }
+
+          if (this.switchAllModel.preview !== null) {
+            Column({ space: Tokens.spaceXs }) {
+              Text(tr('wave61_switch_all_preview_summary')
+                .replace('{changes}', String(this.switchAllModel.preview.changesCount))
+                .replace('{convs}', String(this.switchAllModel.preview.conversations ? this.switchAllModel.preview.conversations.length : 0)))
+                .fontSize(Tokens.typeSize('secondary', this.environment.isCompactSlab))
+                .minFontScale(Tokens.typeMinScale('secondary'))
+                .maxFontScale(Tokens.typeMaxScale('secondary'))
+                .fontWeight(FontWeight.Medium)
+                .fontColor(Colors.ink)
+              if (this.switchAllModel.preview.willCreateProfile) {
+                Text(tr('wave61_switch_all_will_create_profile')
+                  .replace('{name}', this.switchAllModel.preview.activeProfileName || tr('default')))
+                  .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+                  .minFontScale(Tokens.typeMinScale('caption'))
+                  .maxFontScale(Tokens.typeMaxScale('caption'))
+                  .fontColor(Colors.secondary)
+              }
+              if (this.switchAllModel.previewBackgroundSkips.length > 0) {
+                Text(tr('wave61_switch_all_bg_kept_count').replace('{count}', String(this.switchAllModel.previewBackgroundSkips.length)))
+                  .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+                  .minFontScale(Tokens.typeMinScale('caption'))
+                  .maxFontScale(Tokens.typeMaxScale('caption'))
+                  .fontColor(Colors.secondary)
+              }
+              if (this.switchAllModel.previewPinnedSkips.length > 0) {
+                Text(tr('wave61_switch_all_pinned_kept_count').replace('{count}', String(this.switchAllModel.previewPinnedSkips.length)))
+                  .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+                  .minFontScale(Tokens.typeMinScale('caption'))
+                  .maxFontScale(Tokens.typeMaxScale('caption'))
+                  .fontColor(Colors.secondary)
+              }
+              ForEach(this.switchAllModel.previewOtherSkips.slice(0, 5), (sk: ModelSwitchSkippedEntry) => {
+                Text((sk.name || sk.id) + (sk.reason ? ' · ' + sk.reason : ''))
+                  .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+                  .minFontScale(Tokens.typeMinScale('caption'))
+                  .maxFontScale(Tokens.typeMaxScale('caption'))
+                  .fontColor(Colors.secondary)
+                  .maxLines(1)
+              }, (sk: ModelSwitchSkippedEntry) => sk.kind + ':' + sk.id + ':' + sk.code)
+            }
+            .width('100%')
+            .alignItems(HorizontalAlign.Start)
+            .padding(Tokens.spaceSm)
+            .backgroundColor(Colors.control)
+            .borderRadius(Tokens.radiusControl)
+          }
+
+          if (this.switchAllModel.applied !== null || this.switchAllModel.undone) {
+            Row({ space: Tokens.gap }) {
+              Text(tr(this.switchAllModel.undone ? 'wave61_switch_all_undone' : 'wave61_switch_all_applied'))
+                .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+                .minFontScale(Tokens.typeMinScale('caption'))
+                .maxFontScale(Tokens.typeMaxScale('caption'))
+                .fontColor(Colors.positive)
+                .layoutWeight(1)
+              if (this.switchAllModel.canUndo()) {
+                Button(tr('wave61_switch_all_undo'), { type: ButtonType.Capsule })
+                  .constraintSize({ minHeight: Tokens.controlBar })
+                  .backgroundColor(Colors.control)
+                  .fontColor(Colors.ink)
+                  .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+                  .minFontScale(Tokens.typeMinScale('caption'))
+                  .maxFontScale(Tokens.typeMaxScale('caption'))
+                  .onClick(() => this.runSwitchAllUndo())
+                  .id('settings.model_switch_all.undo')
+              }
+            }.width('100%')
+          }
+
+          if (this.switchAllModel.undoError) {
+            Text(this.resolveSwitchAllMessage(this.switchAllModel.undoError))
+              .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+              .minFontScale(Tokens.typeMinScale('caption'))
+              .maxFontScale(Tokens.typeMaxScale('caption'))
+              .fontColor(Colors.danger)
+              .width('100%')
+          }
+
+          if (this.switchAllModel.pinLoadError) {
+            Column({ space: Tokens.spaceXs }) {
+              Text(this.resolveSwitchAllMessage(this.switchAllModel.pinLoadError))
+                .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+                .minFontScale(Tokens.typeMinScale('caption'))
+                .maxFontScale(Tokens.typeMaxScale('caption'))
+                .fontColor(Colors.danger)
+                .width('100%')
+              Button(tr('retry'), { type: ButtonType.Capsule })
+                .constraintSize({ minHeight: Tokens.controlBar })
+                .backgroundColor(Colors.control)
+                .fontColor(Colors.ink)
+                .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+                .minFontScale(Tokens.typeMinScale('caption'))
+                .maxFontScale(Tokens.typeMaxScale('caption'))
+                .onClick(() => {
+                  void this.switchAllModel.loadPinCounts(this.model);
+                })
+                .id('settings.model_switch_all.retry_pins')
+            }.alignItems(HorizontalAlign.Start).width('100%')
+          }
+
+          if (this.switchAllModel.directionLeadRows.length > 0) {
+            Column({ space: Tokens.spaceXs }) {
+              Text(tr('wave61_direction_pins_title'))
+                .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+                .minFontScale(Tokens.typeMinScale('caption'))
+                .maxFontScale(Tokens.typeMaxScale('caption'))
+                .fontWeight(FontWeight.Medium)
+                .fontColor(Colors.secondary)
+              ForEach(this.switchAllModel.directionLeadRows, (row: ModelSwitchDirectionLeadRow) => {
+                Row({ space: Tokens.gap }) {
+                  Column({ space: 2 }) {
+                    Text(row.title)
+                      .fontSize(Tokens.typeSize('secondary', this.environment.isCompactSlab))
+                      .minFontScale(Tokens.typeMinScale('secondary'))
+                      .maxFontScale(Tokens.typeMaxScale('secondary'))
+                      .fontColor(Colors.ink)
+                      .maxLines(1)
+                    Text(row.pin !== null
+                      ? [row.pin.provider, row.pin.model].filter((v: string) => !!v).join(' · ')
+                      : tr('wave61_direction_pin_follows_default'))
+                      .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+                      .minFontScale(Tokens.typeMinScale('caption'))
+                      .maxFontScale(Tokens.typeMaxScale('caption'))
+                      .fontColor(Colors.secondary)
+                      .maxLines(1)
+                  }.alignItems(HorizontalAlign.Start).layoutWeight(1)
+                  Button(tr(row.pin !== null ? 'wave61_direction_pin_clear' : 'wave61_direction_pin_set'), { type: ButtonType.Capsule })
+                    .constraintSize({ minHeight: Tokens.controlBar })
+                    .backgroundColor(Colors.control)
+                    .fontColor(Colors.ink)
+                    .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+                    .minFontScale(Tokens.typeMinScale('caption'))
+                    .maxFontScale(Tokens.typeMaxScale('caption'))
+                    .enabled(row.pin !== null ? this.switchAllModel.canMutatePins() : this.switchAllModel.canCreateDirectionPin())
+                    .onClick(() => this.toggleSwitchAllPinForLead(row))
+                    .id('settings.model_switch_all.pin.' + row.directionId)
+                }.width('100%')
+              }, (row: ModelSwitchDirectionLeadRow) => row.ownerGeneration + ':' + row.directionId + ':' + (row.pin ? row.pin.provider + ':' + row.pin.model : 'none'))
+              if (!this.switchAllModel.canCreateDirectionPin() &&
+                this.switchAllModel.directionLeadRows.some((r: ModelSwitchDirectionLeadRow) => r.pin === null)) {
+                Text(tr('wave61_direction_pin_select_launcher_hint'))
+                  .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+                  .minFontScale(Tokens.typeMinScale('caption'))
+                  .maxFontScale(Tokens.typeMaxScale('caption'))
+                  .fontColor(Colors.secondary)
+              }
+              if (this.switchAllModel.pinError) {
+                Text(this.resolveSwitchAllMessage(this.switchAllModel.pinError))
+                  .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+                  .minFontScale(Tokens.typeMinScale('caption'))
+                  .maxFontScale(Tokens.typeMaxScale('caption'))
+                  .fontColor(Colors.danger)
+              }
+            }.alignItems(HorizontalAlign.Start).width('100%')
+          }
+        }
+      }
+    }
+    .width('100%')
+    .padding({ left: 16, right: 14, top: 11, bottom: 11 })
+    .backgroundColor(Colors.card(false))
+    .borderRadius(PhoneStyle.cardRadius)
+    .border({ width: PhoneStyle.surfaceEdgeWidth(0.5), color: PhoneStyle.cardBorder(this.environment.dark), radius: PhoneStyle.cardRadius })
+    .shadow(PhoneStyle.cardElevation(this.environment.dark))
+    .id('settings.model_switch_all.card')
   }
 
   private folderChange(rule:Record<string,Object>,enabled:boolean,action:string):void {
@@ -1143,6 +1830,15 @@ export struct PhoneAgentSettingsPage {
 
         if (this.page === 'phone_agent_followup' && this.model.connected && !this.model.demo) {
           DiscoveredLaunchersSection({ model: this.model })
+        }
+
+        if (this.page === 'phone_agent_followup' && this.model.connected && !this.model.demo &&
+            ((this.switchAllModel.switchAllSupported && !this.switchAllModel.unavailable) ||
+              this.switchAllModel.applied !== null ||
+              this.switchAllModel.undone ||
+              this.switchAllModel.applyError !== '' ||
+              this.switchAllModel.undoError !== '')) {
+          this.modelSwitchAllCard()
         }
 
         if (this.page==='phone_default_permissions' && this.model.connected && !this.model.demo) {

@@ -15,10 +15,11 @@ feature still exists and wins over the channel.
 | The manager working out the features whose choice is a manager setting, and the device features up to the channel | In place |
 | Storing a channel and the [API](#api) | In place |
 | Keeping the previous behavior when a `replaces` feature reaches `stable` | In place |
-| Labs on the web and iPhone, Persona's settings tool | Not yet |
+| Labs on the web | In place |
+| Labs on the iPhone, Persona's settings tool | Not yet |
 | Features decided by `manager.json` or the environment, those kept under their own settings key (`stored: {setting: …}`), and those stored only in a browser | Not yet. They behave as before |
 
-Until Labs offers the choice, a manager stays on `stable` unless a client sets its channel through the API. Each later
+A manager stays on `stable` until someone chooses another channel in Labs on the web or through the API. Each later
 change says which part of this page it puts in place.
 
 ## Channels
@@ -132,8 +133,9 @@ features in testing, and where the feature channel is chosen.
 
 ## Where people choose
 
-- **Labs** on the web and the iPhone: the channel at the top, features grouped by stage, and an advanced part with each
-  feature's on, off or "follow the channel". Each client lists only the features it shows (`clients`).
+- **Labs** on the web and the iPhone: the channel at the top, and each feature in its usual category with its stage
+  marked. A feature someone set themselves is marked on its card, whose details give the default and a way back to it.
+  Each client lists only the features it shows (`clients`).
 - **Persona's settings tool**: a `features.channel` key beside the existing `labs.<id>` keys. Moving to an older channel
   follows the Tier 1 rule ([config.md](../operations/config.md#managerjson),
   `assistant.auto_approve_reversible_settings`). Moving to a newer one always asks with a card that lists the features

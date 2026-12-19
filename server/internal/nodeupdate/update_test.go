@@ -379,6 +379,14 @@ func TestResumeRetriesLimitsConcurrencyAndCancellation(t *testing.T) {
 	if _, err := m.Chunk(proto.NodeUpdateChunkParams{ID: id, Data: chunk}); err == nil {
 		t.Fatal("aborted upload accepted data")
 	}
+	p.Size = 260 << 20
+	got, err := m.Begin(p)
+	if err != nil {
+		t.Fatalf("260 MiB upload rejected: %v", err)
+	}
+	if err := m.Abort(got.ID); err != nil {
+		t.Fatal(err)
+	}
 	p.Size = MaxSize + 1
 	if _, err := m.Begin(p); err == nil {
 		t.Fatal("unbounded upload accepted")

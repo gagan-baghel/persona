@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/archiveread"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -47,13 +48,8 @@ type agentArchiveCloseResult struct {
 	Outcome   string
 	ReasonKey string
 	Detail    string
-	// Session is the id the archive is kept under (archiveSessionOf): a pane's row's conversation's own id.
+	// Session is the id the archive is kept under (archiveread.SessionIDOf): a pane's row's conversation's own id.
 	Session string
-}
-
-// agentCloseBusy: closing the agent now would cut off work, or something it runs the user may be using.
-func agentCloseBusy(s proto.Session) bool {
-	return agentArchiveBusy(s) || s.Status == proto.StatusBlocked || s.State == proto.StateNeedsYou || s.Loop != nil || len(s.Queued) > 0 || len(s.Ports) > 0
 }
 
 // archiveAndCloseAgentSession archives machine mid's session sid and closes its agent on its computer. The error is a
@@ -66,14 +62,14 @@ func (svc *Service) archiveAndCloseAgentSession(ctx context.Context, mid, sid st
 	if err != nil {
 		return agentArchiveCloseResult{}, err
 	}
-	if agentCloseBusy(row) {
+	if archiveread.CloseBusy(row) {
 		return agentArchiveCloseResult{}, archiveBusyRefusal(row, true)
 	}
 	if row, err = svc.setAgentArchive(ctx, row.MachineID, row.SessionID, true); err != nil {
 		return agentArchiveCloseResult{}, err
 	}
 	res := svc.retireArchived(ctx, row)
-	res.Session = archiveSessionOf(row)
+	res.Session = archiveread.SessionIDOf(row)
 	if res.Closed {
 		// What the agent wrote while it was closed must not bring the session back (agentArchive.activeAfter).
 		if _, err := svc.noteAgentArchiveClosed(ctx, row, time.Now().UTC(), true); err != nil {
@@ -104,21 +100,6 @@ type sessionRetireParams struct {
 	HasExpectedRev    bool              `json:"has_expected_rev,omitempty"`
 	ExpectedUpdatedAt time.Time         `json:"expected_updated_at,omitzero"`
 	ExpectedPane      string            `json:"expected_pane_id,omitempty"`
-}
-
-func isUnknownNodeMethod(err error, method string) bool {
-	if err == nil {
-		return false
-	}
-	var re *rpc.Error
-	if errors.As(err, &re) {
-		msg := strings.ToLower(re.Message)
-		if re.Code == "unknown_method" || re.Code == "method_not_found" || strings.Contains(msg, "unknown method") || strings.Contains(msg, "method_not_found") {
-			return true
-		}
-	}
-	msg := strings.ToLower(err.Error())
-	return strings.Contains(msg, "unknown method") && (method == "" || strings.Contains(err.Error(), method))
 }
 
 // retireArchived closes the archived session's agent through its node. A runtime with a declared close capability
@@ -180,10 +161,10 @@ func (svc *Service) retireArchived(ctx context.Context, row proto.Session, guard
 		return agentArchiveCloseResult{Outcome: archiveCloseNotRunning}
 	case errors.As(err, &re) && re.Code == "not_retirable":
 		why := strings.TrimSpace(re.Message)
-		return agentArchiveCloseResult{Outcome: archiveCloseRefused, ReasonKey: retireRefusalKey(why), Detail: why}
+		return agentArchiveCloseResult{Outcome: archiveCloseRefused, ReasonKey: archiveread.RetireRefusalKey(why), Detail: why}
 	case errors.Is(err, ErrNoDevice) || apierr.NodeCode(err) == "node_unreachable":
 		return agentArchiveCloseResult{Outcome: archiveCloseOffline, ReasonKey: "hub-agent_archives.close_offline"}
-	case isUnknownNodeMethod(err, method):
+	case archiveread.IsUnknownNodeMethod(err, method):
 		detail := err.Error()
 		if errors.As(err, &re) && strings.TrimSpace(re.Message) != "" {
 			detail = re.Message
@@ -194,19 +175,6 @@ func (svc *Service) retireArchived(ctx context.Context, row proto.Session, guard
 		svc.logf("agent archive %s/%s: close: %v", row.MachineID, row.SessionID, err)
 		return agentArchiveCloseResult{Outcome: archiveCloseFailed, ReasonKey: "hub-agent_archives.close_failed", Detail: err.Error()}
 	}
-}
-
-// retireRefusalKey says in the user's words why a node would not close an agent (node retire.go's refusals).
-func retireRefusalKey(why string) string {
-	switch {
-	case strings.HasPrefix(why, "the agent is"), strings.HasPrefix(why, "still starting"):
-		return "hub-agent_archives.close_busy"
-	case strings.Contains(why, "another tool"), strings.Contains(why, "engine"), strings.HasPrefix(why, "Orca"):
-		return "hub-agent_archives.close_engine"
-	case strings.Contains(why, "transcript"), strings.Contains(why, "launcher"), strings.HasPrefix(why, "cannot resume"):
-		return "hub-agent_archives.close_not_resumable"
-	}
-	return "hub-agent_archives.close_refused"
 }
 
 // noteAgentArchiveClosed marks the generation that started a close closed at `at`. It returns the archive read marker
@@ -224,7 +192,7 @@ func (svc *Service) noteAgentArchiveClosed(ctx context.Context, s proto.Session,
 		b.unlock()
 		return 0, err
 	}
-	sid := archiveSessionOf(s) // where noteAgentArchiveAt kept it
+	sid := archiveread.SessionIDOf(s) // where noteAgentArchiveAt kept it
 	key := runtimeListID(s.MachineID, sid)
 	rec, ok := b.records[key]
 	if !ok || !rec.Archived || s.ArchiveChangedAt == nil || !rec.ChangedAt.Equal(*s.ArchiveChangedAt) {
@@ -238,7 +206,7 @@ func (svc *Service) noteAgentArchiveClosed(ctx context.Context, s proto.Session,
 		b.unlock()
 		return 0, err
 	}
-	if retryNative && !rec.personaOnly() { // an automatic archive leaves the tool alone (#25036)
+	if retryNative && !rec.PersonaOnly() { // an automatic archive leaves the tool alone (#25036)
 		svc.nativeArchiveWanted(proto.Session{MachineID: s.MachineID, SessionID: sid}, true) // its terminal is gone: the tool's archive goes through now
 	}
 	writes := b.writes.Load()
@@ -260,9 +228,9 @@ func (svc *Service) retryNativeArchiveClosed(ctx context.Context, s proto.Sessio
 	if err := svc.loadAgentArchivesLocked(ctx); err != nil {
 		return
 	}
-	sid := archiveSessionOf(s)
+	sid := archiveread.SessionIDOf(s)
 	rec, ok := b.records[runtimeListID(s.MachineID, sid)]
-	if !ok || !rec.Archived || s.ArchiveChangedAt == nil || !rec.ChangedAt.Equal(*s.ArchiveChangedAt) || rec.personaOnly() {
+	if !ok || !rec.Archived || s.ArchiveChangedAt == nil || !rec.ChangedAt.Equal(*s.ArchiveChangedAt) || rec.PersonaOnly() {
 		return
 	}
 	svc.nativeArchiveWanted(proto.Session{MachineID: s.MachineID, SessionID: sid}, true)

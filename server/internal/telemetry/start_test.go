@@ -270,8 +270,9 @@ func checkLogs(t *testing.T, bodies [][]byte) {
 			}
 		}
 	}
-	if want := len(privateLines) + 3; records != want {
-		t.Errorf("%d log records, want %d (one per line, none from another logger)", records, want)
+	if want := len(privateLines); records != want {
+		t.Errorf("%d log records, want %d (one per line but the totals, which are metrics; none from another logger)",
+			records, want)
 	}
 	if errorsSeen == 0 {
 		t.Error("no error line left as ERROR")

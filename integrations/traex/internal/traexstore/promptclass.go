@@ -90,7 +90,7 @@ const (
 	contextVerdictUser
 )
 
-// classifyLeadingContext consumes the leading persona/jarvis-context blocks
+// classifyLeadingContext consumes the leading context blocks
 // (and the resource prefixes/view-error spans that may precede them) and reads
 // their source kind or JSON provenance. It returns the remaining body and a
 // decisive verdict when a block already proves the record's origin.
@@ -152,7 +152,7 @@ type contextBlock struct {
 }
 
 // matchLeadingContextBlock matches one <persona-context …>…</persona-context>
-// or <jarvis-context …>…</…> block starting at pos, nesting-aware so an inner
+// or legacy context tag block starting at pos, nesting-aware so an inner
 // same-name tag does not truncate the outer block.
 func matchLeadingContextBlock(s string, pos int) (contextBlock, int, bool) {
 	if pos >= len(s) || s[pos] != '<' {

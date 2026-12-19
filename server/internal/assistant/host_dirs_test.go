@@ -154,7 +154,7 @@ func TestRoundInHomeIsStillSkippedForItsPreviousRound(t *testing.T) {
 	}
 	w := httptest.NewRecorder()
 	g.s.ServeHTTP(w, httptest.NewRequest("POST", "/api/v1/task-plans/"+planIDPattern.FindString(out)+"/start", strings.NewReader(`{"schedule_grant":true}`)))
-	waitFor(t, "the first round's agent", func() bool { return fakeStarts(g.f) == 1 && len(onlyTodo(g.s).Agents) == 1 })
+	waitFor(t, "the first round's agent", func() bool { return startCount(g.f) == 1 && len(onlyTodo(g.s).Agents) == 1 })
 	g.s.schedule().EndRound(machine, session, "deps")
 
 	machine, session2 := g.round("deps", nil)

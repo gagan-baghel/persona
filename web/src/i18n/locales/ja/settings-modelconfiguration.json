@@ -320,7 +320,7 @@
   "switch_all_pick_source_chat": "チャットコマンドで設定",
   "switch_all_pick_source_last_good": "最後に動いた設定に戻した",
   "reversible_settings_title": "アシスタントに元に戻せる設定の変更を許可",
-  "reversible_settings_hint": "一部の表示設定や Labs の変更は確認不要です。アシスタントに取り消しを頼めます。",
+  "reversible_settings_hint": "一部の表示設定やラボの変更は確認不要で、アシスタントに取り消しを頼めます。新機能をまとめてオンにするときは、必ず先に確認します。",
   "fleet_all_blocked_title": "デフォルトチャネル「{name}」が全オンラインマシンで利用不可",
   "fleet_partial_blocked_title": "デフォルトチャネル「{name}」が一部のマシンで利用不可",
   "fleet_blocked_badge": "{unavailable}/{total} 台利用不可 · {reason}",

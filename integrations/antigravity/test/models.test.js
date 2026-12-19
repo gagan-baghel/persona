@@ -45,7 +45,7 @@ async function fixture(t, options = {}) {
   chmodSync(bin, 0o755)
   if (options.modelsTimeoutMs) execFileSync(bin, ['--warm'])
   const n = await startFakeNode(t)
-  const runtime = createAgyRuntime({ home, agyDir, agyBin: bin, checkTimeoutMs: options.checkTimeoutMs, personadBin: '/missing', socketPath: n.path, log: () => {},
+  const runtime = createAgyRuntime({ home, agyDir, agyBin: bin, checkTimeoutMs: options.checkTimeoutMs, personadBin: '/missing', socketPath: n.path, log: options.log ?? (() => {}),
     modelsTimeoutMs: options.modelsTimeoutMs, catalogEveryMs: options.catalogEveryMs, catalogTtlMs: options.catalogTtlMs, catalogMaxMs: options.catalogMaxMs,
     catalogIdleMs: options.catalogIdleMs })
   t.after(async () => { await runtime.stop(); rmSync(home, { recursive: true, force: true }) })
@@ -605,7 +605,7 @@ test('default runtime discovers models once at startup and refreshes on demand w
   await new Promise((resolve) => setTimeout(resolve, 320))
   assert.equal(modelsCalls().length, 1, 'no periodic background polling runs while idle')
   await n.peer.call('launchers.models', {})
-  assert.equal(modelsCalls().length, 2, 'expired TTL refreshes on demand')
+  await until('expired TTL refreshes on demand, in the background', () => modelsCalls().length === 2)
 })
 
 test('the companion entry leaves catalog discovery on demand (#18722)', () => {
@@ -668,12 +668,14 @@ test('periodic discovery publishes a changed catalog while idle, before the cach
 })
 
 test('on-demand discovery serves cached models after a sign-in timeout while explicit refresh retries immediately', async (t) => {
-  const { n, catalog, modelsCalls } = await fixture(t, { noStart: true, modelsTimeoutMs: 250, catalogTtlMs: 500, catalogMaxMs: 10_000 })
+  const logs = []
+  const { n, catalog, modelsCalls } = await fixture(t, { noStart: true, modelsTimeoutMs: 250, catalogTtlMs: 500, catalogMaxMs: 10_000, log: (line) => logs.push(line) })
   await until('startup discovery finishes', () => modelsCalls().length === 1 && n.last('runtime.launchers')?.launchers[0].models.length === entries.length)
   const saved = await n.peer.call('launchers.models', {})
   catalog({ hang: true })
   await new Promise((resolve) => setTimeout(resolve, 550))
   assert.deepEqual(await n.peer.call('launchers.models', {}), saved)
+  await until('the background discovery times out', () => logs.some((line) => line.startsWith('agy model discovery error:')))
   assert.equal(modelsCalls().length, 2)
 
   catalog({ models: entries })

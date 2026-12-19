@@ -152,8 +152,11 @@ var (
 	zeroCount = lazyre.New(`(?i)(^|[^\w.=])(?:0 (?:failed|failures?|errors?)\b|(?:failed|failures?|errors?)=0($|[\s,;)\]]))`)
 	// a level the line states: a leading level word as log/slog writes one, after a component name, or a logfmt line's
 	// own level field (first, or after its time), never "level=" further on, in a quoted reason or another field's text
-	levelWord     = lazyre.New(`^(?:[\w.-]{1,40}: )?(DEBUG|INFO|NOTICE|WARN|WARNING|ERROR|FATAL|PANIC|CRITICAL)(?::? |$)`)
-	levelField    = lazyre.New(`(?i)^(?:[\w.-]{1,40}: )?(?:time=\S+ )?level="?(debug|info|notice|warn|warning|error|fatal|panic|critical)"?(?:\s|$)`)
+	levelWord  = lazyre.New(`^(?:[\w.-]{1,40}: )?(DEBUG|INFO|NOTICE|WARN|WARNING|ERROR|FATAL|PANIC|CRITICAL)(?::? |$)`)
+	levelField = lazyre.New(`(?i)^(?:[\w.-]{1,40}: )?(?:time=\S+ )?level="?(debug|info|notice|warn|warning|error|fatal|panic|critical)"?(?:\s|$)`)
+	// an extension program's own line as its host passes it on ("plugin <id>: warn …", extension/host): the level word
+	// the program's logger starts it with, in either case
+	pluginLevel   = lazyre.New(`(?i)^(?:[\w.-]{1,40}: )?plugin [\w.-]{1,64}: (debug|info|notice|warn|warning|error|fatal|panic|critical)\b`)
 	requestLine   = lazyre.New(`^(?:\[[[:xdigit:]-]+\] )?([A-Z]+) (/\S*) -> ([1-5][0-9]{2}) \(`)
 	gzipWriteLine = lazyre.New(`^\[[[:xdigit:]-]*\] [A-Z]+ /.*: aborted a gzipped response: `)
 )
@@ -205,6 +208,8 @@ func lineLevel(message string) string {
 	if m := levelWord.FindStringSubmatch(message); m != nil {
 		level = m[1]
 	} else if m := levelField.FindStringSubmatch(message); m != nil {
+		level = m[1]
+	} else if m := pluginLevel.FindStringSubmatch(message); m != nil {
 		level = m[1]
 	}
 	if level = strings.ToLower(level); level == "warning" {

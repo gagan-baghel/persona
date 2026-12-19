@@ -350,3 +350,29 @@ test('sync socket.write throw in notify() returns false and closes peer', async 
   assert.equal(sock.destroyed, true)
   assert.match((await peer.done).message, /EPIPE on notify/)
 })
+
+test('positive fractional timeouts expire and cancel while zero keeps waiting', async (t) => {
+  const sock = fakeSocket()
+  const peer = new Peer(sock, { cancels: ['demo'] })
+  t.after(() => peer.close())
+  for (const timeoutMs of [Number.MIN_VALUE, 0.5, 0.999]) {
+    const outcome = peer.call('demo', {}, { timeoutMs }).catch(error => error)
+    const { id } = JSON.parse(sock.written.at(-1))
+    let timer
+    const watchdog = new Promise(resolve => { timer = setTimeout(() => resolve(null), 1000) })
+    const error = await Promise.race([outcome, watchdog])
+    clearTimeout(timer)
+    assert.equal(error?.code, 'timeout')
+    assert.equal(peer.pending.size, 0)
+    assert.deepEqual(JSON.parse(sock.written.at(-1)), { event: 'rpc.cancel', params: { id } })
+  }
+  const before = sock.written.length
+  const result = peer.call('demo', {}, { timeoutMs: 0 })
+  const { id } = JSON.parse(sock.written.at(-1))
+  await new Promise(resolve => setTimeout(resolve, 25))
+  assert.equal(peer.pending.size, 1)
+  assert.equal(sock.written.length, before + 1)
+  sock.emit('data', JSON.stringify({ id, result: 'ok' }) + '\n')
+  assert.equal(await result, 'ok')
+  assert.equal(peer.pending.size, 0)
+})

@@ -861,6 +861,42 @@ func TestCuaParsing(t *testing.T) {
 	}
 }
 
+// A tools/call result whose text block is prose still yields the structuredContent JSON as Output, as newer Cua
+// Driver releases answer list_windows; JSON text, prose without structuredContent and structuredContent alone keep
+// their earlier results.
+func TestCuaMCPToolResultStructuredContent(t *testing.T) {
+	structured := `{"windows":[{"pid":101,"window_id":7,"app_name":"Example","title":"Untitled"}]}`
+	for _, c := range []struct {
+		name, raw, output, text string
+	}{
+		{"prose text with structuredContent",
+			`{"content":[{"type":"text","text":"Found 1 window(s).\n- Example (pid 101) Untitled"}],"structuredContent":` + structured + `}`,
+			structured, "Found 1 window(s).\n- Example (pid 101) Untitled"},
+		{"JSON text wins over structuredContent",
+			`{"content":[{"type":"text","text":" {\"ok\":true} "}],"structuredContent":{"ok":false}}`,
+			`{"ok":true}`, ""},
+		{"prose text alone",
+			`{"content":[{"type":"text","text":"Clicked."}]}`,
+			"", "Clicked."},
+		{"prose text with null structuredContent",
+			`{"content":[{"type":"text","text":"Clicked."}],"structuredContent":null}`,
+			"", "Clicked."},
+		{"structuredContent alone",
+			`{"content":[],"structuredContent":` + structured + `}`,
+			structured, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			res, _, err := cuaMCPToolResult("list_windows", json.RawMessage(c.raw))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(res.Output) != c.output || res.Text != c.text {
+				t.Fatalf("Output %q Text %q, want Output %q Text %q", string(res.Output), res.Text, c.output, c.text)
+			}
+		})
+	}
+}
+
 func testCall(ctx context.Context, start CuaStarter, bin string, raw json.RawMessage) (*proto.ComputerResult, error) {
 	var p struct {
 		Session, Tool string

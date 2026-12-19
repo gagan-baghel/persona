@@ -13,6 +13,10 @@ const (
 	CapabilityTaskWriteRoutes = "tasks_write_routes_v1"
 	// CapabilityTaskDecisionLater identifies Managers that serve deferral and receipt-based restore through Core Tasks.
 	CapabilityTaskDecisionLater = "tasks_decision_later_v1"
+	// CapabilityTaskWriteAckV2 identifies Managers whose committed TaskWritten receipt carries the additive v2 task
+	// scalars due_at, priority, project and cancelled_at (#34745, W2-S2). The fields are optional and absent from
+	// older Managers; clients treat them as best-effort without the bit.
+	CapabilityTaskWriteAckV2 = "tasks_write_ack_v2"
 
 	RouteTaskCreate              = "POST /api/v1/tasks"
 	RouteTaskEdit                = "PATCH /api/v1/tasks/{id}"
@@ -96,15 +100,26 @@ func IsTaskItemRoute(pattern string) bool {
 // TaskWritten is the committed row returned by a Task write. The detail API
 // supplies the live execution projection and related records.
 type TaskWritten struct {
-	ID          TaskID           `json:"id"`
-	Manager     TaskManagerID    `json:"manager"`
-	Title       TaskTitle        `json:"title"`
-	Notes       string           `json:"notes"`
-	CreatedAt   time.Time        `json:"created_at"`
-	UpdatedAt   time.Time        `json:"updated_at"`
-	DoneAt      time.Time        `json:"done_at,omitzero"`
-	ReopenedAt  time.Time        `json:"reopened_at,omitzero"`
-	SeenAt      time.Time        `json:"seen_at,omitzero"`
+	ID         TaskID        `json:"id"`
+	Manager    TaskManagerID `json:"manager"`
+	Title      TaskTitle     `json:"title"`
+	Notes      string        `json:"notes"`
+	CreatedAt  time.Time     `json:"created_at"`
+	UpdatedAt  time.Time     `json:"updated_at"`
+	DoneAt     time.Time     `json:"done_at,omitzero"`
+	ReopenedAt time.Time     `json:"reopened_at,omitzero"`
+	SeenAt     time.Time     `json:"seen_at,omitzero"`
+	// CancelledAt is when the task was cancelled, normalized with the same boundary rule as TaskSummary: a legacy
+	// cancellation whose own marker was never stored borrows the closed row's done_at. Absent while open.
+	CancelledAt time.Time `json:"cancelled_at,omitzero"`
+	// DueAt is the task's due moment; absent when no due time is set. This is the moment scalar, not the personal
+	// due_date day field, which the Core Task contract deliberately does not carry.
+	DueAt time.Time `json:"due_at,omitzero"`
+	// Project is the slug of the project the task belongs to; absent when it belongs to no project.
+	Project string `json:"project,omitempty"`
+	// Priority is the closed Core Task priority; the projection maps the stored vocabulary onto the set instead of
+	// passing a bare string through. The empty default is omitted.
+	Priority    CoreTaskPriority `json:"priority,omitempty"`
 	Quiet       bool             `json:"quiet"`
 	ExternalRun *TaskExternalRun `json:"external_run,omitempty"`
 }

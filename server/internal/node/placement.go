@@ -677,7 +677,7 @@ func (n *Node) setAgentsAtGen(agents []host.Agent, epoch, gen uint64, heard map[
 		return n.sessionFromKnownProcessIn(pane, liveByPID)
 	}
 	parked := parkedClaudeSessions(procs)    // claudebg.go
-	botmuxThreads := n.botmuxThreads(agents) // hostbotmux.go
+	botmuxThreads := n.botmuxThreads(agents) // hostbotmux_bridge.go
 	// What the claude in each pane says it runs, for the panes herdr names a session for: herdr takes the session from
 	// a SessionStart hook that reported HERDR_PANE_ID, and a claude elsewhere that inherited the variable (botmux's
 	// tmux server, first started in a herdr pane, 2026-11-04) reports into the pane too. The pane's own claude wins.

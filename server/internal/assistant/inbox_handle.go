@@ -1008,7 +1008,7 @@ func inboxDraftContext(ctx context.Context, s *Service, snap inboxcontext.ItemSn
 		return nil
 	}
 	e, _ := s.knowledge.Get(ctx)
-	sent := inboxcontext.NewAgentSends(s.ownerstyle().AgentSentTexts(ctx, styleTarget, snap.DraftHistorySince(now), snap.DraftHistoryUntil(now)))
+	sent := inboxcontext.NewAgentSendsWithPolicy(s.ownerstyle().ConversationSends(ctx, styleTarget, snap.DraftHistorySince(now), snap.DraftHistoryUntil(now)))
 	tasks, byID := inboxContextTasks(append(s.todosOf(ctx, "*"), s.todosOf(ctx, "")...))
 	var lists machineSessions
 	enrich := func(todoID string) (string, string) {

@@ -365,6 +365,26 @@ func TestSupervisingConversationsRouteTheirOwnInternalCards(t *testing.T) {
 		}
 	}
 }
+
+// releasedAtHold: a routed question's hold with reviewer ends before the card expires; askTick then shows it to the
+// owner without a push, and no queued or original relay can wake the reviewer about it any more.
+func releasedAtHold(t *testing.T, e *routeEnv, q proto.Interaction, reviewer string) {
+	t.Helper()
+	r := routedRoute(t, e, q.ID)
+	wake := routedCardRelay(q, cardAgentQuestion, r.routedAt, prompts.RoutedCard{})
+	if _, _, live := e.s.standaloneWakeLiveRung(wake, r.routedAt); r.at() != reviewer || !live || !r.standaloneUntil.Before(q.ExpiresAt) {
+		t.Fatalf("%s with %q (wake live %v) held until %v, expires %v", q.ID, r.at(), live, r.standaloneUntil, q.ExpiresAt)
+	}
+	e.s.askTick(r.standaloneUntil)
+	for _, m := range append(append(laterFor(e.s, reviewer), queuedRelays(e.s, reviewer)...), wake) {
+		if _, _, live := e.s.standaloneWakeLiveRung(m, r.standaloneUntil); m.Card == q.ID && live {
+			t.Fatalf("released %s still wakes %s: %+v", q.ID, reviewer, m)
+		}
+	}
+	if got := e.lastShown(q.ID); got.Delegating || e.pushesOf(q.ID) != 0 {
+		t.Fatalf("released %s: delegating %v, pushes %d", q.ID, got.Delegating, e.pushesOf(q.ID))
+	}
+}
 func TestAgentQuestionNonOwnerRoutedAndSixClassesStillPush(t *testing.T) {
 	e := newRouteEnv(t, nil, true)
 	now := time.Now().UTC()
@@ -382,6 +402,17 @@ func TestAgentQuestionNonOwnerRoutedAndSixClassesStillPush(t *testing.T) {
 			t.Fatal("the routed question relay is not marked internal")
 		}
 	}
+	releasedAtHold(t, e, q, "conv1")
+	// A supervised task waiting for the user, with no assigned supervisor, sends its questions here rather than up its ladder.
+	if _, _, err := e.s.updateSupervision(context.Background(), e.todo.ID, func(v *Supervision) bool { v.State = reviewNeedsUser; return true }); err != nil {
+		t.Fatal(err)
+	}
+	tq := askQuestion("ix_q_task_needs_user", "worker-1")
+	tqDone := e.raise(tq)
+	waitFor(t, "task question routed to its supervisor", func() bool {
+		return relayRouteDelivered(e.s, tq.ID, "lead1") || hasRelayFrom(e.s, "lead1", cardAgentQuestion, "interaction_id="+tq.ID)
+	})
+	releasedAtHold(t, e, tq, "lead1")
 	scr := proto.Interaction{
 		ID: "scr_auto_mode", MachineID: "mac", SessionID: "standalone-scr",
 		Kind: proto.IxScreen, CreatedAt: now, ExpiresAt: now.Add(time.Hour),
@@ -432,6 +463,7 @@ func TestAgentQuestionNonOwnerRoutedAndSixClassesStillPush(t *testing.T) {
 		ch  <-chan proto.Resolution
 	}{
 		{q.ID, proto.Resolution{Answers: map[string]string{"用哪个分支？": "main"}}, qDone},
+		{tq.ID, proto.Resolution{Answers: map[string]string{"用哪个分支？": "main"}}, tqDone},
 		{scr.ID, proto.Resolution{Option: "2"}, scrDone},
 		{trust.ID, proto.Resolution{Option: "2"}, trustDone},
 		{elicit.ID, proto.Resolution{Action: "decline"}, elicitDone},

@@ -80,8 +80,8 @@
 | [assistant-conversation-pins](#assistant-conversation-pins) | `P2` | `feature` | `shipped` | `shipped` | `shipped` | `shipped` | `shipped` |
 | [new-conversation-call](#new-conversation-call) | `P2` | `feature` | `shipped` | `experiment` | `shipped` | `gap` | `experiment` |
 | [lark-bot-token-source](#lark-bot-token-source) | `P2` | `feature` | `experiment` | `experiment` | `gap` | `gap` | `experiment` |
-| [meetings-booking](#meetings-booking) | `P2` | `feature` | `experiment` | `experiment` | `gap` | `gap` | `gap` |
-| [meetings-auto-join-rules](#meetings-auto-join-rules) | `P2` | `feature` | `experiment` | `experiment` | `gap` | `gap` | `gap` |
+| [meetings-booking](#meetings-booking) | `P2` | `feature` | `experiment` | `experiment` | `gap` | `gap` | `experiment` |
+| [meetings-auto-join-rules](#meetings-auto-join-rules) | `P2` | `feature` | `experiment` | `experiment` | `gap` | `gap` | `experiment` |
 | [lark-meeting-join](#lark-meeting-join) | `P2` | `feature` | `experiment` | `experiment` | `experiment` | `gap` | `experiment` |
 | [live-swarm-board](#live-swarm-board) | `P2` | `feature` | `shipped` | `shipped` | `gap` | `shipped` | `gap` |
 | [long-picture-slices](#long-picture-slices) | `P2` | `feature` | `n/a` | `shipped` | `gap` | `shipped` | `gap` |
@@ -1359,11 +1359,11 @@
    - **Web** (`experiment`): Online meetings card on /meetings against the generic API: upcoming meetings by day with one action each, a pasted link or number with an optional start, the bookings with skip and cancel, and the join's states; an optional placement (module/recording/online-meetings) the owner turns on in Settings › Labs › Integrations, hidden by default; while it is off the Feishu meeting option keeps working on the Feishu-only routes.
    - **iOS** (`gap`): Follows in a separate task.
    - **Android** (`gap`): Not started (#33038).
-   - **Harmony** (`gap`): Generated MeetingsWire.ets, MeetingsBooking domain contract, MeetingsBookingModel state layer, 4-locale strings, and read-only Recordings summary section landed (#33039); interactive join/book/skip/cancel buttons await Core UI Governance placement binding or standalone page audit.
+   - **Harmony** (`experiment`): Generated MeetingsWire.ets from meetings.schema.json with interactive provider-neutral upcoming meetings, join/wait/cancel, single/series booking, skip/cancel, overlap notice, calendar grant, and load-more flows mounted in audited standalone Recordings (KnowledgeWorkspacePage, #33039); gated on hub meetings_join with silent hide on forbidden/meetings_off (server placements module/recording/online-meetings are web-host-only today, so Harmony Labs/placement binding follows once harmony hosts are added, and action=provider_settings renders localized Persona guidance text while Harmony lacks a native provider-settings destination route); 4 locales.
 5. **Exit bar**: Every client offers upcoming meetings, joining now, booking one meeting or a series, and the bookings list against the generic API.
 6. **Evidence**:
    - Issues: [#33037](https://github.com/nwverse/persona/issues/33037), [#33038](https://github.com/nwverse/persona/issues/33038), [#33039](https://github.com/nwverse/persona/issues/33039)
-   - Paths: `schema/wire/meetings.schema.json`, `server/internal/meetings/bookings.go`, `server/internal/meetingwire/provider.go`, `server/internal/modules/lark/meetingbot/meeting_provider.go`, `harmony/entry/src/main/ets/models/MeetingsWire.ets`, `harmony/entry/src/main/ets/core/MeetingsBooking.ts`, `harmony/entry/src/main/ets/models/MeetingsBookingModel.ets`, `harmony/entry/src/main/ets/components/MeetingsBookingSection.ets`
+   - Paths: `schema/wire/meetings.schema.json`, `server/internal/meetings/bookings.go`, `server/internal/meetingwire/provider.go`, `server/internal/modules/lark/meetingbot/meeting_provider.go`, `harmony/entry/src/main/ets/models/MeetingsWire.ets`, `harmony/entry/src/main/ets/core/MeetingsBooking.ts`, `harmony/entry/src/main/ets/models/MeetingsBookingModel.ets`, `harmony/entry/src/main/ets/components/KnowledgeWorkspacePage.ets`
 
 ### meetings-auto-join-rules
 
@@ -1379,11 +1379,11 @@
    - **Web** (`experiment`): Rules, exclusions and the coming-up list with Skip in the Feishu bot's Advanced tuning, behind the optional placement module/lark/meeting-auto-join (hidden by default, turned on in Settings › Labs); en, zh-Hans and ja strings (#34154).
    - **iOS** (`gap`): Not started.
    - **Android** (`gap`): Not started (#34164).
-   - **Harmony** (`gap`): Not started (#34165).
+   - **Harmony** (`experiment`): Auto-join rules (organizer, title keywords, accepted), exclusions (exclude keywords, skip private, skip unanswered), fail-closed known-kind PUT replacement refusing edits when a newer hub advertises rule kinds unknown to this client (keeping the provider readable with a localized update prompt), rollback on failure, authoritative GET baseline validation, coming-up rule bookings with Skip, silent hide on 403/404/405/410/501 or forbidden/meetings_off across GET and PUT, and 4-locale strings mounted in audited standalone Recordings (KnowledgeWorkspacePage, #34165; server placements module/lark/meeting-auto-join are web-host-only today).
 5. **Exit bar**: Every client sets the rules and skips a match against the generic API.
 6. **Evidence**:
    - Issues: [#34154](https://github.com/nwverse/persona/issues/34154), [#34164](https://github.com/nwverse/persona/issues/34164), [#34165](https://github.com/nwverse/persona/issues/34165)
-   - Paths: `schema/wire/meetings.schema.json`, `server/internal/meetings/rules.go`, `web/src/views/settings/integrations/MeetingRules.tsx`
+   - Paths: `schema/wire/meetings.schema.json`, `server/internal/meetings/rules.go`, `web/src/views/settings/integrations/MeetingRules.tsx`, `harmony/entry/src/main/ets/core/MeetingsAutoJoinRules.ts`, `harmony/entry/src/main/ets/models/MeetingsAutoJoinRulesModel.ets`, `harmony/entry/src/main/ets/components/KnowledgeWorkspacePage.ets`
 
 ### lark-meeting-join
 
@@ -1419,11 +1419,11 @@
    - **Web** (`shipped`): Lazy-loaded Live Swarm Board dialog and native header entry across ChatView, SplitStage, TaskPanel, SubagentPanel, and Messages; en, zh-Hans, and ja catalogs (#34448).
    - **iOS** (`gap`): Not yet implemented on Apple clients; planned as a follow-up using the same read-only Swarm Board routes.
    - **Android** (`shipped`): Native Compose Live Swarm Board sheet, multi-hub GroupTranslation routing, and top-bar entry across :feature:chat and :feature:assistant; en, zh, and ja resources (#34448).
-   - **Harmony** (`gap`): Not yet implemented on HarmonyOS.
+   - **Harmony** (`gap`): SwarmBoard domain contract, SwarmBoardModel incremental-fetch model (identity/zero-cursor reset & generation fencing), read-only SwarmBoardPanel, and 4-locale strings landed; Conversation/Assistant mount awaits Core UI Governance slot registration.
 5. **Exit bar**: Every client supporting Coding Agent sessions and Assistant conversations exposes the read-only Live Swarm Board with consistent member states and incremental message sync.
 6. **Evidence**:
    - Issues: [#34448](https://github.com/nwverse/persona/issues/34448)
-   - Paths: `server/internal/proto/swarm.go`, `server/internal/node/agyswarm/swarm.go`, `server/internal/hub/swarmhttp/swarmhttp.go`, `server/internal/assistant/swarmboard/routes.go`, `web/src/lib/swarm-board.ts`, `web/src/views/chat/SwarmBoardDialog.tsx`, `android/core/contracts/src/main/kotlin/persona/core/contracts/SwarmBoard.kt`, `android/feature/chat/src/main/kotlin/persona/feature/chat/SwarmBoardSheet.kt`
+   - Paths: `server/internal/proto/swarm.go`, `server/internal/node/agyswarm/swarm.go`, `server/internal/hub/swarmhttp/swarmhttp.go`, `server/internal/assistant/swarmboard/routes.go`, `web/src/lib/swarm-board.ts`, `web/src/views/chat/SwarmBoardDialog.tsx`, `android/core/contracts/src/main/kotlin/persona/core/contracts/SwarmBoard.kt`, `harmony/entry/src/main/ets/core/SwarmBoard.ts`, `harmony/entry/src/main/ets/models/SwarmBoardModel.ets`, `harmony/entry/src/main/ets/components/SwarmBoardPanel.ets`, `android/feature/chat/src/main/kotlin/persona/feature/chat/SwarmBoardSheet.kt`
 
 ### long-picture-slices
 

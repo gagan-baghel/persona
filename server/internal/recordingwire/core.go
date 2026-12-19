@@ -57,16 +57,11 @@ type SyncStore interface {
 	AudioDays() int
 	RecordingDays() int
 	DeleteRecording(rawID string, now time.Time) (bool, error)
-	ReadDayRecap(rawID string) (*DayRecap, error)
 }
 
 // MeetingStore supplies the material for a meeting, including when the store is read-only.
 type MeetingStore interface {
 	UploadStore
-	RecordingSegments(id ID) []kbwire.RecordingSegment
-	PhotoTexts(rawID string) []PhotoText
-	PhotoImage(rawID string, n int) (string, []byte, error)
-	ArtifactImage(rawID string, n int) (string, []byte, error)
 	SpeakerDetail(rawID string) (*DetailSpeakers, error)
 	FilterMeetingDocument(content string, urls ...string) (filtered string, sensitive bool)
 }

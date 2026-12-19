@@ -46,7 +46,8 @@ import { TERMINAL_LABS_FIELD, TERMINAL_LOCAL_OUTPUT_FIELD, terminalLabsSource, t
 import { Icon } from "../../ui/icons";
 import { StatusMark } from "../../ui/StatusMark";
 import { Button, cx, Dialog, Loading } from "../../ui/atoms";
-import { ConfigurationForm, ConfigurationFormView } from "./configuration/ConfigurationForm";
+import { ConfigurationForm, ConfigurationFormView, FieldMarksContext } from "./configuration/ConfigurationForm";
+import { FeatureChannelChoice, useFeatureMarks } from "./FeatureChannel";
 import { CollaborationWorkspacePreview, type CollaborationWorkspacePreviewField } from "./CollaborationWorkspacePreviews";
 import { VisualCardStylePreview, VisualDensityPreview } from "./VisualAnswerPreviews";
 import { HEALTH_DASHBOARD_ID, healthDashboardLabsSource } from "../../lib/labs-health-dashboard";
@@ -54,7 +55,7 @@ import { HealthDashboardPreview } from "./HealthDashboardPreview";
 import { HealthWorkspaceLab } from "./HealthWorkspaceLab";
 import { GraphNarrowPreview } from "./GraphNarrowPreview";
 import { categoryLabel, V2_CATEGORIES, type V2CategoryId } from "../settings-v2/registry";
-import { Group, Pill, SettingsHint } from "./SettingsParts";
+import { Group, Pill } from "./SettingsParts";
 import { useTocItem } from "./SettingsToc";
 
 export interface LabsModule {
@@ -552,17 +553,17 @@ export function LabsSettings({ modules, trackVisit = true, inDialog = false }: {
   const chosen = useChosenManager();
   const knownDefault = useKnownDefault();
   const manager = chosen ?? knownDefault;
+  // The feature channel heads the page and marks each registered lab (docs/architecture/feature-channels.md).
+  const marks = useFeatureMarks(manager);
   return (
-    <>
-      <Group anchor="labs" footer={t("settings-labs.scope_note")}>
-        <SettingsHint>{t("settings-labs.intro")}</SettingsHint>
-      </Group>
+    <FieldMarksContext value={marks}>
+      {!modules && <FeatureChannelChoice manager={manager} />}
       {modules ? modules.map(({ source, guidance }) => (
         <div key={source.key} className="mb-6">
           <ConfigurationForm source={source} guidance={guidance} tocTitle={labTocTitle} />
         </div>
       )) : trackVisit ? <LabsVisit key={manager} manager={manager} /> : <LabCards manager={manager} labCard={!inDialog} />}
-    </>
+    </FieldMarksContext>
   );
 }
 

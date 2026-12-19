@@ -1,10 +1,9 @@
 package records
 
 import (
-	"bytes"
 	"encoding/json"
-	"fmt"
 
+	"github.com/nwverse/persona/server/internal/assistant/reqbody"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 )
 
@@ -17,13 +16,8 @@ type taskToolTarget struct {
 }
 
 // decodeTaskToolArgs reads a tool's arguments into input, refusing a field input does not have (task_tools.go).
-func decodeTaskToolArgs(args json.RawMessage, input any) error {
-	dec := json.NewDecoder(bytes.NewReader(args))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(input); err != nil {
-		return fmt.Errorf("arguments: %w", err)
-	}
-	return nil
+func decodeTaskToolArgs(args json.RawMessage, input any, params string) error {
+	return reqbody.DecodeTaskArgs(args, input, params)
 }
 
 // taskToolJSON is a tool's reply: result as JSON, or err (task_tools.go).

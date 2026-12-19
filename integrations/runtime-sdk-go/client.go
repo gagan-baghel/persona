@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -53,6 +54,10 @@ type Config struct {
 	DataDir string
 	// SocketPath overrides DefaultSocketPath().
 	SocketPath string
+	// RelayTicket is the per-run runtimerelay ticket presented in
+	// runtime.hello. Empty defaults to PERSONA_RUNTIME_TICKET, which the node
+	// injects into a relayed extension process. Empty for direct connections.
+	RelayTicket string
 	// Dial overrides the transport dialer (e.g. for custom sockets or in-memory tests).
 	Dial func(ctx context.Context, addr string) (net.Conn, error)
 
@@ -142,6 +147,9 @@ func NewClient(cfg Config) (*Client, error) {
 	socketPath := cfg.SocketPath
 	if socketPath == "" {
 		socketPath = DefaultSocketPath()
+	}
+	if strings.TrimSpace(cfg.RelayTicket) == "" {
+		cfg.RelayTicket = os.Getenv("PERSONA_RUNTIME_TICKET")
 	}
 	dial := cfg.Dial
 	if dial == nil {
@@ -677,6 +685,7 @@ func (c *Client) buildHelloRequest() HelloRequest {
 		Agent:         c.cfg.Agent,
 		Version:       c.cfg.Version,
 		Instance:      c.instance,
+		RelayTicket:   c.cfg.RelayTicket,
 		DataDir:       c.cfg.DataDir,
 		Launcher:      c.cfg.Launcher,
 		LauncherModel: c.cfg.LauncherModel,

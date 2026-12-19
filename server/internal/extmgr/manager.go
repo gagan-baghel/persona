@@ -159,7 +159,8 @@ type Options struct {
 
 // Manager is the extensions, connectors and bots as the manager runs them.
 type Manager struct {
-	localUsage machineUsageCache
+	connectorOAuth connectorOAuthStore
+	localUsage     machineUsageCache
 	// meetingsL: the meetings the assistant joins and books, at any provider (meetings_api.go).
 	meetingsL meetingsLayer
 	// handoffRulesMu: one change of the hand-off rules at a time (secret_handoff_rules.go).
@@ -194,8 +195,11 @@ type Manager struct {
 	// inside the locked transition). Production leaves it nil.
 	mcpToolsKeyHook func(key string)
 
-	opts          Options
-	cfg           *Config
+	opts Options
+	cfg  *Config
+	// larkxPeerUser overrides the direct-chat peer lookup used by the
+	// same-source send guard; nil uses the concrete *db.DB inbox projection.
+	larkxPeerUser func(ctx context.Context, chatID string) (string, bool, error)
 	version       string
 	build         update.Build
 	logger        *log.Logger

@@ -9,5 +9,8 @@
   "copy_failed": "コピーできませんでした",
   "waiting_confirm": "{app}で確認してください…",
   "unsupported": "このページではこの手順を表示できません。ページを再読み込みして最新のWeb版にしてから「やり直す」を押してください。",
-  "restart": "やり直す"
+  "restart": "やり直す",
+  "redirect_uri": "リダイレクト URI",
+  "open_authorization": "認可ページを開く",
+  "waiting_authorization": "認可を待っています…"
 }

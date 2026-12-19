@@ -69,11 +69,18 @@ func utcPtr(at *time.Time) time.Time {
 // own marker time was never stored (the legacy done_by=cancelled or review-verdict rows) takes the closed row's
 // done_at, so the flat Core summary and the wide to-do/detail reads carry one cancelled_at for the same cancelled task.
 func cancelledAtOf(facts *todoview.Facts, phase assistantwire.CoreTaskPhase) *time.Time {
-	if facts.CancelledAt != nil {
-		return facts.CancelledAt
+	return cancelledAtValue(facts.CancelledAt, facts.DoneAt, phase == assistantwire.CoreTaskPhaseCancelled)
+}
+
+// cancelledAtValue is the shared cancellation boundary normalization behind both TaskSummary and the committed
+// TaskWritten receipt: the stored marker wins; a cancelled row without its own marker borrows the closed row's done_at;
+// an open row yields nil.
+func cancelledAtValue(marked, doneAt *time.Time, cancelled bool) *time.Time {
+	if marked != nil {
+		return marked
 	}
-	if phase == assistantwire.CoreTaskPhaseCancelled {
-		return facts.DoneAt
+	if cancelled {
+		return doneAt
 	}
 	return nil
 }

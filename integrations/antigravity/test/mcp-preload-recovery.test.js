@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
-import { appendFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { spawn } from 'node:child_process'
+import { appendFileSync, closeSync, fstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, sep } from 'node:path'
 import { describe, it } from 'node:test'
@@ -592,6 +593,7 @@ describe('warm reconnect with an unreadable or missing proxy pid (#33248)', () =
     assert.ok(staleReason, 'the warm worker is marked stale for the idle replacement path')
     assert.match(staleReason, /unconfirmed/)
     assert.equal(client.mcpStale, 'discovery_unconfirmed')
+    assert.equal(client.mcpStaleCause, 'warm_reconnect')
 
     // The runtime's idle-worker path recycles the marked process; a fresh worker rediscovers and confirms tools.
     await client.recycle('idle replacement for unconfirmed MCP')
@@ -609,6 +611,7 @@ describe('warm reconnect with an unreadable or missing proxy pid (#33248)', () =
     const { dir, client, logs } = makeHarness(t, {}, { verifyPersonaMcp: true, mcpPreloadRetryLimit: 0 })
     await assert.rejects(client.ensureSessionLoaded('s-cold', dir, MCP_SERVERS), { code: 'agy_mcp_unavailable' })
     assert.equal(client.mcpStale, 'discovery_unconfirmed')
+    assert.equal(client.mcpStaleCause, 'cold_discovery_unconfirmed')
     assert.match(client.mcpDiscoveryStaleReason(), /unconfirmed/)
     assert.deepEqual(preloadLogs(logs).at(-2), {
       event: 'agy_mcp_preload', method: 'session/resume', outcome: 'worker_marked_stale',
@@ -664,6 +667,28 @@ describe('warm reconnect with an unreadable or missing proxy pid (#33248)', () =
     // After the cooldown the budget resets and one round is allowed again.
     assert.equal(client._markColdWorkerStale({}, 1010), true)
     assert.equal(client.mcpColdMarkedGenerations, 1)
+  })
+
+  it('keeps the generation/cooldown bound across a client the runtime discards (ma-review P2)', () => {
+    // retireAssistantAcp / retireShared delete the whole AgyAcpClient for assistant-bound and non-default pool
+    // workers. A replacement client keyed to the same worker must inherit the ledger, otherwise the cap/cooldown
+    // resets and the flag-then-replace loop is unbounded for those workers.
+    const key = 'test-worker-ledger-' + Math.random().toString(36).slice(2)
+    const make = () => new AgyAcpClient({ mcpColdBudgetKey: key, mcpColdStaleReplaceLimit: 2, mcpColdStaleCooldownMs: 1000 })
+    const first = make()
+    assert.equal(first._markColdWorkerStale({ pid: 1 }, 0), true)
+    assert.equal(first._markColdWorkerStale({ pid: 2 }, 10), true)
+    assert.equal(first._markColdWorkerStale({ pid: 3 }, 20), false, 'third generation is cooled down on the first client')
+    // Runtime retires the whole client; the replacement starts with fresh instance fields but the shared ledger.
+    const replacement = make()
+    assert.equal(replacement.mcpColdMarkedGenerations, 0, 'instance state starts fresh')
+    assert.equal(replacement._markColdWorkerStale({ pid: 4 }, 30), false, 'cooldown survives client retirement')
+    assert.equal(replacement.mcpColdCooldownUntil, 1020)
+    assert.equal(replacement._markColdWorkerStale({ pid: 5 }, 1019), false)
+    assert.equal(replacement._markColdWorkerStale({ pid: 6 }, 1020), true, 'cooldown expiry allows one round on the new client')
+    // A successful discovery on the replacement resets the shared ledger.
+    replacement._resetColdStaleBudget('sess-x')
+    assert.equal(replacement._markColdWorkerStale({ pid: 7 }, 1100), true)
   })
 
   it('resets the cold replacement budget once discovery confirms', TIMEOUT, async (t) => {
@@ -799,6 +824,7 @@ describe('warm reconnect with an unreadable or missing proxy pid (#33248)', () =
     assert.ok(client.mcpPreloadRecoveryBudgetMs >= 15_000)
     assert.equal(client.mcpColdStaleReplaceLimit, 2)
     assert.equal(client.mcpColdStaleCooldownMs, 10 * 60_000)
+    assert.equal(client.mcpColdRequestRetryBudgetMs, 8_000)
   })
 
   it('caps the discovery backoff at the remaining recovery budget and repeats the last table entry', () => {
@@ -863,6 +889,176 @@ describe('warm reconnect with an unreadable or missing proxy pid (#33248)', () =
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
+  })
+})
+
+describe('receipt inode stays stable across discovery retries (#12-18 cold retry incident)', () => {
+  it('resets the receipt in place on retry instead of unlinking the inode a live proxy watches', TIMEOUT, async (t) => {
+    // The companion used to unlink+recreate the same receipt name on every retry prepare. mcp-proxy watches the
+    // receipt and shuts itself down when its pinned inode reaches nlink 0, so a still-starting proxy was killed
+    // by the retry that was meant to give it more time. The inode must survive the reset.
+    const { dir, client } = makeHarness(t, {}, { verifyPersonaMcp: true, mcpReceiptWaitMs: 0, mcpDiscoveryBackoffMs: [0, 0, 0] })
+    await client.ensureStarted()
+    const child = client.proc
+    const servers = proxiedMcp(dir, [{ name: 'agents_list', inputSchema: { type: 'object' } }])
+    const params = { sessionId: 's-inode', cwd: dir, mcpServers: servers }
+    const probe = {}
+    const preparedFirst = client._prepareMcp(params, child, probe)
+    assert.ok(probe.receipt)
+    const first = statSync(probe.receipt)
+    assert.equal(first.size, 0)
+    // A retry resume prepares the same probe/receipt while the first proxy is still discovering.
+    const preparedSecond = client._prepareMcp(params, child, probe)
+    const second = statSync(probe.receipt)
+    assert.equal(second.ino, first.ino, 'unlink+recreate changes the inode and kills the watched proxy')
+    assert.equal(preparedSecond.mcpServers[0].args.filter((arg) => arg === '--receipt').length, 1, 'receipt flag is not duplicated')
+    assert.equal(preparedFirst.mcpServers[0].args[preparedFirst.mcpServers[0].args.indexOf('--receipt') + 1],
+      preparedSecond.mcpServers[0].args[preparedSecond.mcpServers[0].args.indexOf('--receipt') + 1])
+  })
+
+  it('does not unlink the warm session receipt on a recovery retry (ma-review P1 follow-up)', TIMEOUT, async (t) => {
+    // ARK review of #35225: on a warm reconnect loadedSessions still owns the same stable receipt path when the
+    // bounded recovery loop re-prepares the probe. The unconditional removeMcpReceipt(previous.mcpReceipt) unlinked
+    // that inode before resetOrCreateReceipt ran, killing the proxy still finishing discovery. Only the first prepare
+    // of a fresh request may retire the previous generation; recovery retries of the same probe keep the inode.
+    const { dir, client } = makeHarness(t, {}, { verifyPersonaMcp: true, mcpReceiptWaitMs: 0 })
+    await client.ensureStarted()
+    const child = client.proc
+    const launchDir = client.nativeLogs.get(child).directory
+    const servers = proxiedMcp(dir, [{ name: 'agents_list', inputSchema: { type: 'object' } }])
+    const params = { sessionId: 's-warm-p1', cwd: dir, mcpServers: servers }
+    const probe = {}
+    client._prepareMcp(params, child, probe)
+    assert.ok(probe.receipt)
+    // Pin the inode exactly like mcp-proxy does with its O_APPEND fd: an unlink drops the directory entry but the
+    // inode stays alive (nlink 0) and its number cannot be recycled until this fd closes.
+    const pinnedFd = openSync(probe.receipt, 'r')
+    t.after(() => closeSync(pinnedFd))
+    const firstInode = fstatSync(pinnedFd).ino
+    // Simulate the warm record the failed reconnect leaves in loadedSessions.
+    client.loadedSessions.set('s-warm-p1', { mcpReceipt: probe.receipt, loadedAt: Date.now() - 1000 })
+    // The recovery loop's retry resume re-runs prepare with the same probe.
+    client._prepareMcp(params, child, probe)
+    assert.equal(statSync(probe.receipt).ino, firstInode, 'the warm receipt inode survives a recovery retry prepare')
+    assert.equal(fstatSync(pinnedFd).ino, firstInode, 'the proxy-pinned inode was not unlinked')
+    // A brand-new request (fresh probe) is allowed to retire the previous generation's receipt; with the old inode
+    // still pinned, the replacement must get a different inode number.
+    const freshProbe = {}
+    client._prepareMcp(params, child, freshProbe)
+    assert.notEqual(statSync(freshProbe.receipt).ino, firstInode, 'a new request invalidates the prior generation')
+  })
+
+  it('keeps a slow real proxy alive through an in-place receipt reset and lets it write its pid', TIMEOUT, async (t) => {
+    // End-to-end variant with the real mcp-proxy and an upstream that answers tools/list only after the first
+    // confirmation window would have expired under load.
+    const { dir, client } = makeHarness(t, {}, { verifyPersonaMcp: true })
+    await client.ensureStarted()
+    const child = client.proc
+    const launchDir = client.nativeLogs.get(child).directory
+    const slowCatalog = join(dir, 'slow-catalog.json')
+    writeFileSync(slowCatalog, JSON.stringify({ tools: [{ name: 'slow_tool', description: 'd', inputSchema: { type: 'object' } }], listDelayMs: 700 }))
+    const originalServers = [{ name: 'persona', command: process.execPath, args: [PROXY, process.execPath, UPSTREAM, slowCatalog], env: [] }]
+    const params = { sessionId: 's-slow-real', cwd: dir, mcpServers: originalServers }
+    const probe = {}
+    const prepared = client._prepareMcp(params, child, probe)
+    const server = prepared.mcpServers[0]
+    const receiptName = server.args[server.args.indexOf('--receipt') + 1]
+    const receiptPath = join(launchDir, receiptName)
+    const proxy = spawn(server.command, server.args, {
+      env: { ...process.env, PERSONA_AGY_RECEIPT_DIR: launchDir },
+      stdio: ['pipe', 'pipe', 'ignore'],
+    })
+    t.after(() => proxy.kill('SIGKILL'))
+    proxy.stderr?.on?.('data', () => {})
+    let buf = ''
+    proxy.stdout.on('data', (chunk) => { buf += chunk })
+    const send = (msg) => proxy.stdin.write(JSON.stringify(msg) + '\n')
+    send({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'agy', version: '1.6.0' } } })
+    send({ jsonrpc: '2.0', method: 'notifications/initialized' })
+    send({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} })
+    await new Promise((resolve) => setTimeout(resolve, 150))
+    // The retry prepare lands before the slow list completes.
+    client._prepareMcp(params, child, probe)
+    await new Promise((resolve) => setTimeout(resolve, 1_100))
+    assert.equal(proxy.exitCode, null, 'the slow proxy was not killed by the receipt reset')
+    assert.match(readFileSync(receiptPath, 'utf8').trim(), /^\d+$/, 'the surviving proxy wrote its pid')
+  })
+})
+
+describe('same-request retry on a fresh worker after cold discovery replacement (#12-18 incident)', () => {
+  it('retries the load once on the replacement worker and succeeds without surfacing the refusal', TIMEOUT, async (t) => {
+    const { dir, client, calls, setCfg, logs } = makeHarness(t, {}, { verifyPersonaMcp: true })
+    const servers = proxiedMcp(dir, [{ name: 'agents_list', inputSchema: { type: 'object' } }])
+    let replacements = 0
+    client.replaceStaleWorker = async (worker) => {
+      replacements++
+      assert.equal(worker, client)
+      await worker.recycle('cold discovery replacement for in-request retry')
+      // The replacement worker starts a healthy proxy on its first discovery.
+      setCfg({ preload: true })
+      return true
+    }
+    const result = await client.ensureSessionLoaded('s-retry-ok', dir, servers)
+    assert.ok(result)
+    assert.equal(replacements, 1)
+    assert.equal(client.mcpPromptIssue('s-retry-ok'), undefined)
+    assert.equal(client.mcpStale, null, 'a successful retry clears the stale marker')
+    assert.equal(client.mcpColdMarkedGenerations, 0, 'successful discovery resets the cold budget')
+    assert.ok(calls().filter((call) => call.method === 'initialize').length >= 2, 'the retry runs on a fresh agy process')
+    const events = preloadLogs(logs)
+    assert.ok(events.some((event) => event.outcome === 'request_worker_replaced_retry'),
+      `expected a request retry event, got ${JSON.stringify(events)}`)
+  })
+
+  it('retries at most once: a replacement that still fails ends the request with the refusal', TIMEOUT, async (t) => {
+    const { dir, client } = makeHarness(t, {}, { verifyPersonaMcp: true })
+    const servers = proxiedMcp(dir, [{ name: 'agents_list', inputSchema: { type: 'object' } }])
+    let replacements = 0
+    client.replaceStaleWorker = async (worker) => {
+      replacements++
+      await worker.recycle('cold discovery replacement that stays broken')
+      return true
+    }
+    await assert.rejects(client.ensureSessionLoaded('s-retry-still-bad', dir, servers), { code: 'agy_mcp_unavailable' })
+    assert.equal(replacements, 1, 'the same request replaces and retries only once')
+  })
+
+  it('does not retry when the runtime guard refuses the replacement (busy/protected worker)', TIMEOUT, async (t) => {
+    const { dir, client } = makeHarness(t, {}, { verifyPersonaMcp: true })
+    const servers = proxiedMcp(dir, [{ name: 'agents_list', inputSchema: { type: 'object' } }])
+    let guardCalls = 0
+    client.replaceStaleWorker = async () => { guardCalls++; return false }
+    await assert.rejects(client.ensureSessionLoaded('s-retry-guard', dir, servers), { code: 'agy_mcp_unavailable' })
+    assert.equal(guardCalls, 1, 'the failed request asks once and accepts the guard refusal')
+  })
+
+  it('does not replace-and-retry for inspect-only history reads', TIMEOUT, async (t) => {
+    const { dir, client } = makeHarness(t, {}, { verifyPersonaMcp: true })
+    const servers = proxiedMcp(dir, [{ name: 'agents_list', inputSchema: { type: 'object' } }])
+    let guardCalls = 0
+    client.replaceStaleWorker = async () => { guardCalls++; return true }
+    await assert.rejects(client.ensureSessionLoaded('s-retry-inspect', dir, servers, [], { inspectOnly: true }), { code: 'agy_mcp_unavailable' })
+    assert.equal(guardCalls, 0, 'inspect-only reads never recycle the worker inside the request')
+  })
+
+  it('does not retry a warm-reconnect stale marker inside the request (ma-review P2 follow-up)', TIMEOUT, async (t) => {
+    // The warm reconnect branch in _recoverMcpPreload flags the same mcpStale reason but its recovery path is the
+    // runtime's idle replacement, not a cold-request retry. The old predicate matched the reason alone and recycled
+    // a warm worker (and spent another recovery round) inside the failed request.
+    const { dir, client } = makeHarness(t, { preload: true }, { verifyPersonaMcp: true, mcpPreloadRetryLimit: 1 })
+    const servers = proxiedMcp(dir, [{ name: 'task_get', inputSchema: { type: 'object' } }])
+    await client.ensureSessionLoaded('s-warm-p2', dir, servers)
+    const receipt = client.loadedSessions.get('s-warm-p2').mcpReceipt
+    writeFileSync(receipt, '')
+    // Empty config stops the fake from driving discovery on the reconnect, reproducing the stuck warm connection.
+    const setEmpty = () => writeFileSync(join(dir, 'cfg.json'), JSON.stringify({}))
+    setEmpty()
+    let guardCalls = 0
+    client.replaceStaleWorker = async () => { guardCalls++; return true }
+    await assert.rejects(client.ensureSessionLoaded('s-warm-p2', dir, servers), { code: 'agy_mcp_unavailable' })
+    assert.equal(client.mcpStale, 'discovery_unconfirmed')
+    assert.equal(client.mcpStaleCause, 'warm_reconnect')
+    assert.equal(guardCalls, 0, 'warm markers are left to the idle replacement path, not the in-request retry')
   })
 })
 

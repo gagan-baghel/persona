@@ -36,10 +36,35 @@ func TestClassifyDeadLetterRefusal(t *testing.T) {
 		"criteria[1].artifacts[0] (pr): artifacts: pull-request URL required":  deadLetterClassCriterionPR,
 		"artifacts: head_oid required when no PR head has been observed":       deadLetterClassCriterionPR,
 		"kind must be progress, question, blocked or done":                     deadLetterClassOther,
+		// Non-PR artifact kinds must not receive PR-specific guidance (review P2).
+		"criteria[1].artifacts[0] (file): absolute file path required":         deadLetterClassOther,
+		"criteria[2].artifacts[1] (image): absolute file path required":        deadLetterClassOther,
+		"criteria[0].artifacts[0] (url): URL required":                         deadLetterClassOther,
+		"criteria[3].artifacts[0] (deploy): checked deployment build required": deadLetterClassOther,
 	}
 	for reason, want := range cases {
 		if got := classifyDeadLetterRefusal(reason); got != want {
 			t.Fatalf("classify(%q) = %q, want %q", reason, got, want)
+		}
+	}
+}
+
+func TestDeadLetterNotifyStatus(t *testing.T) {
+	cases := []struct {
+		rep  NotifyReply
+		err  error
+		want string
+	}{
+		{NotifyReply{Sent: true}, nil, deadLetterNotifySent},
+		{NotifyReply{Sent: false, Reason: "muted"}, nil, deadLetterNotifySkipped},
+		{NotifyReply{Queued: true}, nil, deadLetterNotifyQueued},
+		{NotifyReply{Error: "hub down"}, errors.New("hub down"), deadLetterNotifyFailed},
+		{NotifyReply{}, errors.New("no node"), deadLetterNotifyFailed},
+	}
+	for _, c := range cases {
+		got, _ := deadLetterNotifyStatus(c.rep, c.err)
+		if got != c.want {
+			t.Fatalf("status(%+v,%v) = %q, want %q", c.rep, c.err, got, c.want)
 		}
 	}
 }
@@ -53,9 +78,9 @@ func TestDeadLetterPermanentRefusalIsVisible(t *testing.T) {
 
 	var alerts []deadLetterAlert
 	oldAlert := deadLetterAlertFunc
-	deadLetterAlertFunc = func(a deadLetterAlert) error {
+	deadLetterAlertFunc = func(a deadLetterAlert) (string, error) {
 		alerts = append(alerts, a)
-		return nil
+		return deadLetterNotifySent, nil
 	}
 	t.Cleanup(func() { deadLetterAlertFunc = oldAlert })
 
@@ -138,10 +163,65 @@ func TestDeadLetterPermanentRefusalIsVisible(t *testing.T) {
 
 // TestDeadLetterAlertFailureDoesNotChangeResult keeps the worker result intact
 // when the hub notification cannot be sent.
+func TestDeadLetterAlertLocalizedByTerminalLanguage(t *testing.T) {
+	for _, lang := range []string{"en", "zh-Hans", "ja"} {
+		t.Run(lang, func(t *testing.T) {
+			t.Setenv("PERSONA_LANG", lang)
+			m := deadLetterReportMeta{ReportID: "r1", TodoID: "todo_1", Kind: "done"}
+			a := buildDeadLetterAlert(Request{Pane: "p"}, m, deadLetterClassDeliveryPR, "r1")
+			if a.Title == "" || strings.Contains(a.Title, "node-report-deadletter") {
+				t.Fatalf("title not localized (%s): %q", lang, a.Title)
+			}
+			if !strings.Contains(a.Body, "todo_1") || !strings.Contains(a.Body, "r1") {
+				t.Fatalf("body missing IDs: %q", a.Body)
+			}
+			switch lang {
+			case "zh-Hans":
+				if !strings.Contains(a.Title, "主管") {
+					t.Fatalf("zh title not translated: %q", a.Title)
+				}
+			case "ja":
+				if !strings.Contains(a.Title, "監督者") {
+					t.Fatalf("ja title not translated: %q", a.Title)
+				}
+			}
+		})
+	}
+}
+
+// TestDeadLetterSkippedAlertIsLedgeredNotSent covers review P2: a hub reply
+// with Sent=false (muted/held/no device) must be recorded as skipped.
+func TestDeadLetterSkippedAlertIsLedgeredNotSent(t *testing.T) {
+	t.Setenv("PERSONA_HOME", t.TempDir())
+	oldAlert := deadLetterAlertFunc
+	deadLetterAlertFunc = func(deadLetterAlert) (string, error) { return deadLetterNotifySkipped, nil }
+	t.Cleanup(func() { deadLetterAlertFunc = oldAlert })
+
+	refusal, _ := json.Marshal(proto.TextResult("kind must be progress", true))
+	req := Request{Name: "report_to_supervisor", CodexThreadID: "thread",
+		Args: json.RawMessage(`{"kind":"progress","text":"x"}`)}
+	if _, err := DurableReportCall(t.Context(), req, func(context.Context, any) ([]byte, error) { return refusal, nil }); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(deadLetterLedgerPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ev deadLetterEvent
+	if err := json.Unmarshal(bytes.TrimSpace(raw), &ev); err != nil {
+		t.Fatal(err)
+	}
+	if ev.Notify != deadLetterNotifySkipped {
+		t.Fatalf("Notify = %q, want %q", ev.Notify, deadLetterNotifySkipped)
+	}
+}
+
 func TestDeadLetterAlertFailureDoesNotChangeResult(t *testing.T) {
 	t.Setenv("PERSONA_HOME", t.TempDir())
 	oldAlert := deadLetterAlertFunc
-	deadLetterAlertFunc = func(deadLetterAlert) error { return errors.New("node gone") }
+	deadLetterAlertFunc = func(deadLetterAlert) (string, error) {
+		return deadLetterNotifyFailed, errors.New("node gone")
+	}
 	t.Cleanup(func() { deadLetterAlertFunc = oldAlert })
 
 	refusal, _ := json.Marshal(proto.TextResult("delivery_pr needs a bound delivery link", true))

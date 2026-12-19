@@ -17,7 +17,8 @@ import type { MachineGpuReading, MachineProblem } from '../models/MachineDashboa
 import { MachineAlertChips } from './MachineOpsSections';
 import { MachineLimitSheet } from './MachineLimitSheet';
 import { QuotaAccountLabel } from './MachineSubscriptionCards';
-import { SubscriptionAccount, SubscriptionWindow, usageProviderTitle } from '../models/MachineSubscriptionUsage';
+import { formatUsageAccountUse, SubscriptionAccount, SubscriptionWindow, usageProviderTitle } from '../models/MachineSubscriptionUsage';
+import type { UsageAccountUseLine } from '../models/MachineSubscriptionUsage';
 import { SessionWorkspace } from '../models/SessionWorkspace';
 import { ResourceRow, Wire } from '../models/Wire';
 import { sessionDisplayTitle } from '../core/SessionNaming';
@@ -1568,6 +1569,7 @@ export struct FoldInspectorPanel {
                   }
                 }.width('100%')
                 if (account.accountLabel) QuotaAccountLabel({ label: account.accountLabel, compact: this.isCompactPane })
+                this.usageUseBadge(this.usageUseLine(account))
                 ForEach(account.liveWindows(Date.now()).slice(0, 2), (w: SubscriptionWindow) => {
                   this.usageWindowRow(w)
                 }, (w: SubscriptionWindow) => w.label + ':' + String(w.minutes) + ':' + String(w.percent))
@@ -1676,6 +1678,56 @@ export struct FoldInspectorPanel {
       )
     )
     .id('fold.inspector.splitter')
+  }
+
+  @Builder
+  usageUseBadge(line: UsageAccountUseLine | null) {
+    if (line !== null) {
+      Row({ space: 6 }) {
+        Circle().width(6).height(6).fill(
+          line.state === 'active'
+            ? Colors.positive
+            : (line.state === 'cooling' ? Colors.working : Colors.tertiary)
+        )
+        Text(line.text)
+          .fontSize(Tokens.typeSize('label', this.isCompactPane))
+          .minFontScale(Tokens.typeMinScale('label'))
+          .maxFontScale(Tokens.typeMaxScale('label'))
+          .fontColor(Colors.secondary)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .layoutWeight(1)
+      }.width('100%').accessibilityGroup(true)
+        .accessibilityText(line.text)
+    }
+  }
+
+  private usageUseLine(account: SubscriptionAccount): UsageAccountUseLine | null {
+    const provider = account.provider;
+    let count = 0;
+    for (let i = 0; i < this.usageAccounts.length; i += 1) {
+      if (this.usageAccounts[i].provider === provider && this.usageAccounts[i].use !== null) {
+        count += 1;
+      }
+    }
+    const now = Date.now();
+    return formatUsageAccountUse(
+      account.use,
+      count,
+      now,
+      (resetMs: number) => {
+        const mins = Math.max(1, Math.ceil((resetMs - now) / 60000));
+        return mins < 60
+          ? tr('sub_usage_reset_mins').replace('{1}', String(mins))
+          : tr('sub_usage_reset_hours').replace('{1}', String(Math.ceil(mins / 60)));
+      },
+      {
+        active: tr('wave61_usage_use_active'),
+        activeCooling: tr('wave61_usage_use_active_cooling'),
+        standby: tr('wave61_usage_use_standby'),
+        cooling: tr('wave61_usage_use_cooling')
+      }
+    );
   }
 
   build() {

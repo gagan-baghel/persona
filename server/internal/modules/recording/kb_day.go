@@ -280,7 +280,7 @@ func (s *Recordings) kbOwnerLanguage() i18n.Lang { return s.lang(s.runCtx()) }
 func (s *Recordings) dayRecapTodos(ctx context.Context, e *recordingRequest, rec *recordingwire.Recording, version int, actions []string) ([]any, *recordingwire.DayRecap, error) {
 	s.minutesMu.Lock()
 	defer s.minutesMu.Unlock()
-	rc, err := e.sync.ReadDayRecap(string(rec.ID))
+	rc, err := writers.ReadRecapDoc(e.read.KBDoc(), recordingwire.ID(rec.ID))
 	if err != nil {
 		return nil, nil, err
 	}

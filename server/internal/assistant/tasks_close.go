@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/archiveread"
 	"github.com/nwverse/persona/server/internal/assistant/idleclose"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/nodeproto"
@@ -343,7 +344,7 @@ func (s *Service) retireAgent(ctx context.Context, refused taskCloseRefused, who
 		return false
 	}
 	if runtimeCanClose(c) {
-		if agentCloseBusy(c) || !s.closeEndedTerminals(ctx) {
+		if archiveread.CloseBusy(c) || !s.closeEndedTerminals(ctx) {
 			return false
 		}
 		closed, err := s.closeEndedTerminal(cctx, machine, c.SessionID, cause)
@@ -359,7 +360,7 @@ func (s *Service) retireAgent(ctx context.Context, refused taskCloseRefused, who
 		return true
 	}
 	// Both task and long-idle retirement honor close-on-end (#10355) through the guarded stop RPC.
-	closeIt := !agentCloseBusy(c) && s.closeEndedTerminals(ctx)
+	closeIt := !archiveread.CloseBusy(c) && s.closeEndedTerminals(ctx)
 	params := map[string]any{"session_id": c.SessionID, "retire": true, "stop_cause": cause}
 	if closeIt {
 		params["close_terminal"] = true
@@ -448,7 +449,7 @@ func (s *Service) archiveRetiredTaskAgent(ctx context.Context, a doneTaskAgent, 
 		s.logf("closed task agent %s/%s: archive: %v", c.MachineID, short(c.SessionID), err)
 		return
 	}
-	c.ArchiveChangedAt = archiveChangedAt(changedAt)
+	c.ArchiveChangedAt = archiveread.ChangedAt(changedAt)
 	publishMark, err := s.noteAgentArchiveClosed(ctx, c, time.Now().UTC(), false)
 	if err != nil {
 		s.logf("closed task agent %s/%s: archive close reason: %v", c.MachineID, short(c.SessionID), err)

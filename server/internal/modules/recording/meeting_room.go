@@ -84,8 +84,11 @@ func meetingEnd(r recordingwire.Recording, l recordingwire.Live, now time.Time) 
 
 // A room reads images from the same knowledge base that tracks their delivery.
 type roomStore struct {
-	writers                   *writers.Writers
-	photoImage, artifactImage func(id string, n int) (string, []byte, error)
+	writers *writers.Writers
+	// photoImage and artifactImage read one whole legacy media asset through
+	// KBDocStore.GetAsset (reserved photo-<n> / artifact-<n> ids), preserving
+	// the historical not-found/deleted error classifications.
+	photoImage, artifactImage func(ctx context.Context, id string, n int) (string, []byte, error)
 }
 
 // roomLook is attendLook for a room meeting: it moves the room along (starting it, retrying it, ending it) and feeds

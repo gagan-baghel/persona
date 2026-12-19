@@ -1321,6 +1321,9 @@ permissions and questions go to its supervising conversation (the main conversat
   decision to the assistant. Sensitive delegation approvals are bound to the exact proposal, track and decision
   authority. Source membership is checked again after approval, and the target is looked up again before sending;
   a changed or unavailable boundary cannot reuse an internal approval. The interaction's expiry is never extended.
+  A routed question takes the same hold as a standalone permission, `min(askHoldFor, remaining/2)` from when it is
+  routed, and one with two routing ticks or less left is shown at once. When the hold ends unanswered, the question is
+  answerable in the owner's app without a push.
   Restart rebuilds its route and wake-up;
   stale relay generations cannot act on the rebuilt route. The card is shown on the apps
   marked `delegating` and rings nothing: no push, no bot card, no Persona Link notification. A card the supervisor
@@ -1390,7 +1393,9 @@ permissions and questions go to its supervising conversation (the main conversat
   (parked), the entry saying it came back; the supervisor is reminded each `askHoldFor`, at most `askRemindMax` (3)
   times, the card stays on the apps marked `delegating`, and only `ask_escalate` hands it to the user. A reminder
   records its work event and wakes the supervisor only. It constructs no owner notice, regardless of push grading
-  or attention settings.
+  or attention settings. The exception is a question routed outside the ladder through `handNonOwnerCard` (an
+  Agent-supervised task, or a task waiting for the user with no assigned supervisor): its hold ends as "What goes up"
+  describes, answerable in the owner's app without a push.
   With `assistant.question_timeout_minutes` set (off by default), a parked agent question that nobody answers in that
   time is answered instead: the agent is told to go on with its best judgment and state its assumption, as
   `answered_by: timeout` (`docs/assistant/agent-work.md` "Unanswered questions: go on with best judgment"). Permissions,
@@ -1909,7 +1914,7 @@ Table `task_plans`: `id`, `conversation`, `tasks` (JSON: each item's `title`, `n
 - MCP tool `task_plan` (assistant only): accepts a task list. From the main conversation or a direction's lead, start directly unless an item has a request gate or an `owner_step`, or the track confirms every hand-off ("A supervisor's own plan starts at once" above). Elsewhere, start directly if every item is read-only, `user_requested` (with `assistant.start_requested_tasks` enabled; not in a direction's lead that a hand-over of the owner's quoted words was sent into, until the owner next writes there), covered by a `tasks.trust` entry (its directory or one above it), or, in a round the hub started for a scheduled task, covered by that scheduled task's own start grant ("A scheduled task's own start grant" below); otherwise save an `open` plan and emit chat activity.
   Return the plan ID and each task's state (text). Automatic dispatch is reported as queued, not as proof of an Agent start. An omitted or empty `machine_policy` is treated as fixed for launcher health, quota refusal and placement health (including old saved plans without the field); only explicit `flexible` performs ordinary rerouting. The policy survives storage, card edits and retry. Fixed tasks fail on their own target and can retry there after health recovery. Under `dynamic_slots: "on"` and `spill: "on_refusal"`, a newly saved plan whose policy is omitted can use the separate refusal-spill path, but explicit `fixed` and plans that already persist `fixed` (including pre-upgrade defaults) cannot; local-bound and other pinned work never spills.
 
-  `assistant.admission` also accepts `dynamic_slots` (`off`, `shadow` by default, or `on`), `spill` (`off` by default or `on_refusal`, active only with dynamic slots on), and `repo_paths` (repository remote to computer id/name to absolute checkout path). Recommendation headroom exposes the resolved `free_slots` estimate. See `docs/server/launcher-health.md`, “Dynamic slots, spill and repository paths”, for path validation, matching and the full compatibility contract.
+  `assistant.admission` also accepts `dynamic_slots` (`off`, `shadow` by default, or `on`), `spill` (`off` by default or `on_refusal`, active only with dynamic slots on), and `repo_paths` (repository remote to computer id/name to absolute checkout path). Optional per-computer `external_signals` set freshness and the host low-watermark threshold for node-reported heavy-task peak and parent-memory summaries; node-local signal paths never pass through the Hub, and missing, stale or older-node samples fail open. Recommendation headroom exposes the resolved `free_slots` estimate. See `docs/server/launcher-health.md`, “Dynamic slots, spill and repository paths” and “Optional external memory signals”, for path validation, matching and the full compatibility contract.
 - After a read-only inventory, the Assistant can propose requested cleanup with one Start card when the targets, scope
   and effects are clear. The plan brief shows what the owner is approving. Every plan containing `owner_step: irreversible`
   waits for the owner's Start, including in autonomous mode. A change to the work or its target needs a new plan and

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, expect, it, vi } from "vitest";
-import { intercepted, probeEdge, reloadForSignIn, RELOAD_GUARD_MS } from "./edge-auth";
+import { hubRequestId, intercepted, probeEdge, reloadForSignIn, RELOAD_GUARD_MS } from "./edge-auth";
 import { dropImportLink, holdImportLink } from "./import-link";
 
 const res = (status: number, type = "basic", ct = "application/json", redirected = false, extra: Record<string, string> = {}) => ({ status, type, redirected, headers: new Headers({ "Content-Type": ct, ...extra }) }) as unknown as Response;
@@ -28,7 +28,22 @@ describe("what a layer in front of the hub answers with", () => {
     expect(intercepted(res(401))).toBe(false); // the hub's JSON 401 is the token's business
     expect(intercepted(res(401, "basic", "application/problem+json"))).toBe(false);
     expect(intercepted(res(401, "basic", "text/plain", false, { "X-Persona-Auth": "rejected" }))).toBe(false);
+    for (const status of [401, 403, 407, 511]) {
+      // A manager or the Hub itself can relay a non-JSON error; its request id proves it reached the Hub.
+      expect(intercepted(res(status, "basic", "text/plain", false, { "X-Request-Id": "1234abcd" }))).toBe(false);
+    }
     expect(intercepted(res(500, "basic", "text/plain"))).toBe(false);
+  });
+  it("does not let a request id mask an edge redirect", () => {
+    expect(intercepted(res(302, "basic", "text/plain", false, { "X-Request-Id": "1234abcd" }))).toBe(true);
+  });
+  it("trims a blank request id and reads lower-case header names", () => {
+    const blank = res(401, "basic", "text/plain", false, { "X-Request-Id": "   " });
+    expect(hubRequestId(blank)).toBeUndefined();
+    expect(intercepted(blank)).toBe(true);
+    const lower = res(403, "basic", "text/plain", false, { "x-request-id": " 1234abcd " });
+    expect(hubRequestId(lower)).toBe("1234abcd");
+    expect(intercepted(lower)).toBe(false);
   });
 });
 

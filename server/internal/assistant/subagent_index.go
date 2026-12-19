@@ -5,6 +5,7 @@ import (
 	"context"
 	"strings"
 
+	"github.com/nwverse/persona/server/internal/assistant/archiveread"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -387,7 +388,7 @@ func (s *Service) decorateSubagents(ctx context.Context, machine string, list []
 // complete list (including archived rows and archive-only tail records) while retaining known
 // positive subagent hits. Entries are partitioned per machine so pruning scans only machine's
 // own bucket, never the fleet.
-func (s *Service) pruneSubagentChecked(machine string, list []proto.Session, archived archivedPart) {
+func (s *Service) pruneSubagentChecked(machine string, list []proto.Session, archived archiveread.Part) {
 	f := &s.fleet
 	f.subagentsMu.RLock()
 	n := len(f.subagentsChecked[machine]) + len(f.subagents)
@@ -395,20 +396,20 @@ func (s *Service) pruneSubagentChecked(machine string, list []proto.Session, arc
 	if n == 0 {
 		return
 	}
-	listed := make(map[string]struct{}, len(list)+len(archived.rows))
+	listed := make(map[string]struct{}, len(list)+len(archived.Rows))
 	for i := range list {
 		if sid := list[i].SessionID; sid != "" {
 			listed[sid] = struct{}{}
 		}
 	}
-	for i := range archived.rows {
-		if sid := archived.rows[i].SessionID; sid != "" {
+	for i := range archived.Rows {
+		if sid := archived.Rows[i].SessionID; sid != "" {
 			listed[sid] = struct{}{}
 		}
 	}
-	// Query archived.records directly via the zero-allocation lookupRuntimeListID path so
+	// Query archived.Records directly via the zero-allocation lookupRuntimeListID path so
 	// Hello.ArchivedApart publishes never copy or iterate thousands of archive-only tail keys.
-	checkArchiveRecords := len(archived.keys) > 0 && len(archived.records) > 0
+	checkArchiveRecords := len(archived.Keys) > 0 && len(archived.Records) > 0
 	f.subagentsMu.Lock()
 	if bucket := f.subagentsChecked[machine]; len(bucket) > 0 {
 		for sid := range bucket {
@@ -416,7 +417,7 @@ func (s *Service) pruneSubagentChecked(machine string, list []proto.Session, arc
 				continue
 			}
 			if checkArchiveRecords {
-				if rec, ok := lookupRuntimeListID(archived.records, machine, sid); ok && rec.Archived && rec.Session.MachineID == machine && rec.Session.SessionID == sid {
+				if rec, ok := lookupRuntimeListID(archived.Records, machine, sid); ok && rec.Archived && rec.Session.MachineID == machine && rec.Session.SessionID == sid {
 					continue
 				}
 			}
@@ -435,7 +436,7 @@ func (s *Service) pruneSubagentChecked(machine string, list []proto.Session, arc
 		if _, live := listed[key[1]]; live {
 			continue
 		}
-		if rec, ok := lookupRuntimeListID(archived.records, machine, key[1]); checkArchiveRecords && ok && rec.Archived && rec.Session.MachineID == machine && rec.Session.SessionID == key[1] {
+		if rec, ok := lookupRuntimeListID(archived.Records, machine, key[1]); checkArchiveRecords && ok && rec.Archived && rec.Session.MachineID == machine && rec.Session.SessionID == key[1] {
 			continue
 		}
 		delete(f.subagents, key)

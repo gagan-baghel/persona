@@ -54,20 +54,22 @@ type testStartCall struct {
 }
 
 type testHost struct {
-	store         *testStore
-	sends         []map[string]any
-	audits        []string
-	decisions     int
-	withdrawn     []string
-	starts        []string
-	startReqs     []testStartCall
-	researchTools [][]string
-	backgrounds   []string
-	titles        []string
-	reviewSystems []string
-	nextSessionID func() string
-	startReturnID func(testStartCall) string
-	raiseHook     func(context.Context, assistantwire.OutsideDecisionRequest) (string, error)
+	store           *testStore
+	sends           []map[string]any
+	audits          []string
+	decisions       int
+	withdrawn       []string
+	starts          []string
+	startReqs       []testStartCall
+	researchTools   [][]string
+	backgrounds     []string
+	titles          []string
+	reviewSystems   []string
+	nextSessionID   func() string
+	startReturnID   func(testStartCall) string
+	raiseHook       func(context.Context, assistantwire.OutsideDecisionRequest) (string, error)
+	sessionReusable func(context.Context, string, string) bool
+	reusableChecks  []string
 }
 
 func (h *testHost) Store() Store                     { return h.store }
@@ -76,11 +78,13 @@ func (h *testHost) KnowledgeDir() string             { return "" }
 func (h *testHost) MemoryContents(context.Context, []string) (map[string]string, error) {
 	return map[string]string{"MEMORY.md": "PRIVATE INDEX"}, nil
 }
-func (h *testHost) Owner(context.Context) string   { return "owner" }
-func (h *testHost) Locale(context.Context) string  { return "zh-CN" }
-func (h *testHost) Lang(context.Context) i18n.Lang { return "zh-Hans" }
-func (h *testHost) Logf(string, ...any)            {}
-func (h *testHost) NewSessionID() string {
+func (h *testHost) Owner(context.Context) string  { return "owner" }
+func (h *testHost) Locale(context.Context) string { return "zh-CN" }
+func (h *testHost) Lang(context.Context) i18n.Lang {
+	return "zh-Hans"
+}
+func (h *testHost) Logf(string, ...any) {}
+func (h *testHost) allocSessionID() string {
 	if h.nextSessionID != nil {
 		return h.nextSessionID()
 	}
@@ -101,6 +105,13 @@ func (h *testHost) StartGuest(_ context.Context, machine, id, key, prompt string
 func (h *testHost) SendOnce(_ context.Context, _, session, text, clientMessageID string) error {
 	h.starts = append(h.starts, text)
 	return nil
+}
+func (h *testHost) SessionReusable(ctx context.Context, machine, session string) bool {
+	h.reusableChecks = append(h.reusableChecks, machine+"/"+session)
+	if h.sessionReusable != nil {
+		return h.sessionReusable(ctx, machine, session)
+	}
+	return true
 }
 func (h *testHost) KnowsSession(_ context.Context, key, requestSession, session string) bool {
 	return session == requestSession
@@ -154,7 +165,7 @@ func (h *testHost) ReviewModel(_ context.Context, system, _, _ string) (string, 
 
 func newTestService(mode string) (*Service, *testHost, *record) {
 	h := &testHost{store: &testStore{}}
-	s := &Service{}
+	s := &Service{newID: h.allocSessionID}
 	s.Bind(h)
 	rec := &record{Key: "u_guest/oc_dm", ChatID: "oc_dm", SenderID: "u_guest", MachineID: "mac",
 		SessionID: "sess_dm", RequestID: "om_1", State: stateAsked, Mode: mode, Review: "rules",

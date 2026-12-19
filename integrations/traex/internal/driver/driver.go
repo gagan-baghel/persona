@@ -35,6 +35,8 @@ const (
 	DecisionAccept
 	// DecisionAcceptSession allows the action for the whole session.
 	DecisionAcceptSession
+	// DecisionCancel cancels the request without accepting or declining it.
+	DecisionCancel
 )
 
 // Approver decides an app-server approval. A nil Approver makes every

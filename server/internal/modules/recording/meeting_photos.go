@@ -284,7 +284,7 @@ func (s *Recordings) roomPhotos(ctx context.Context, store roomStore, id string,
 			text = prompts.RenderMeetingRoomPhotoWithdrawn(prompts.MeetingRoomPhotoWithdrawn{N: m.w.N})
 		} else {
 			p := m.p
-			mime, data, err := store.photoImage(id, p.N)
+			mime, data, err := store.photoImage(ctx, id, p.N)
 			if err == nil {
 				// Forwarded before it goes: a send whose answer is lost leaves a photo the room may have, which a delete
 				// withdraws there and the room may note.

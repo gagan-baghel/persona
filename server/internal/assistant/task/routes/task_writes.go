@@ -188,5 +188,6 @@ func (c *Component) OwnerTaskID(w http.ResponseWriter, r *http.Request) (string,
 func Capabilities() []string {
 	return []string{assistantwire.CapabilityTaskContracts, assistantwire.CapabilityTaskReadRoutes,
 		assistantwire.CapabilityTaskWriteRoutes, assistantwire.CapabilityTaskInbox, assistantwire.CapabilityTaskSearch,
-		assistantwire.CapabilityTaskSummaryV2, assistantwire.CapabilityTaskRounds}
+		assistantwire.CapabilityTaskSummaryV2, assistantwire.CapabilityTaskRounds,
+		assistantwire.CapabilityTaskWriteAckV2}
 }

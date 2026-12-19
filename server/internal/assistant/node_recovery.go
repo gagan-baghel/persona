@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/archiveread"
 	"github.com/nwverse/persona/server/internal/assistant/noderecovery"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -413,7 +414,7 @@ func (s *Service) runNodeRecoverySweep(ctx context.Context, ev nodeRecoveryEvent
 		for _, a := range plan.active {
 			am := s.canonical(a.MachineID)
 			c, listed := plan.byKey[[2]string{am, a.SessionID}]
-			if listed && !sessionClosed(c) && c.Status != proto.StatusOffline && c.Status != proto.StatusInterrupted {
+			if listed && !archiveread.SessionClosed(c) && c.Status != proto.StatusOffline && c.Status != proto.StatusInterrupted {
 				allGone = false
 			}
 		}
@@ -489,7 +490,7 @@ func (s *Service) runNodeRecoverySweep(ctx context.Context, ev nodeRecoveryEvent
 }
 
 func sessionNeedsFreeze(c proto.Session) bool {
-	return taskapp.SessionNeedsFreeze(c, sessionClosed(c))
+	return taskapp.SessionNeedsFreeze(c, archiveread.SessionClosed(c))
 }
 
 func classifyRecoveryCoverage(plan recoveryTaskPlan, ev nodeRecoveryEvent) recoveryCoverage {
@@ -540,7 +541,7 @@ func (s *Service) releaseCoveredNodeAgents(ctx context.Context, t Todo, items []
 	for _, item := range items {
 		agents = append(agents, item.agent)
 		workKeys = append(workKeys, [2]string{item.agent.MachineID, item.agent.SessionID})
-		if item.listed && !sessionClosed(item.session) && item.session.Status != proto.StatusOffline {
+		if item.listed && !archiveread.SessionClosed(item.session) && item.session.Status != proto.StatusOffline {
 			sctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 			_ = s.call(sctx, item.agent.MachineID, deviceSessionStop, map[string]any{"session_id": item.agent.SessionID}, nil)
 			cancel()
@@ -566,11 +567,11 @@ func activeTodoAgents(t Todo) []TodoAgent {
 }
 
 func sessionResumableAfterOutage(c proto.Session) bool {
-	return taskapp.SessionResumableAfterOutage(c, sessionClosed(c), upstreamInvalidArgument(c))
+	return taskapp.SessionResumableAfterOutage(c, archiveread.SessionClosed(c), upstreamInvalidArgument(c))
 }
 
 func unresumableReason(listed bool, c proto.Session, rebooted bool) string {
-	return taskapp.UnresumableReason(listed, sessionClosed(c), rebooted, c)
+	return taskapp.UnresumableReason(listed, archiveread.SessionClosed(c), rebooted, c)
 }
 
 func nodeMatchTokens(machineID, machineName, hostname string) []string {

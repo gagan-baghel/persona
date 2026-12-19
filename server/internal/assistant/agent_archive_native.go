@@ -97,5 +97,5 @@ func (r loadedArchiveSnapshot) Lookup(key string) (s proto.Session, archived, pe
 		return proto.Session{}, false, false, false
 	}
 	p, ok := (*r.m)[key]
-	return p.Session, p.Archived, p.personaOnly(), ok
+	return p.Session, p.Archived, p.PersonaOnly(), ok
 }

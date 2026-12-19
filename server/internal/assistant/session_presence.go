@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 
+	"github.com/nwverse/persona/server/internal/assistant/archiveread"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/nodeproto"
@@ -156,7 +157,7 @@ func (s *Service) probeUnlistedSession(ctx context.Context, machine, id string, 
 			}
 			return sessionPresenceMissing
 		}
-		if !isUnknownNodeMethod(err, devicewire.MethodSessionsExists) {
+		if !archiveread.IsUnknownNodeMethod(err, devicewire.MethodSessionsExists) {
 			return sessionPresenceUnknown
 		}
 	}

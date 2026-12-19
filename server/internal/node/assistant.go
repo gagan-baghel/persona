@@ -1511,7 +1511,8 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 		idle := !p.workingLocked() && !p.releaseCompaction
 		p.mu.Unlock()
 		if idle {
-			mcpSchemaStale = n.staleCatalog(ctx, p)
+			missingMCPRebuild := n.missingPersonaMCP.RebuildPending(p.id)
+			mcpSchemaStale = n.staleCatalog(ctx, p) || missingMCPRebuild
 			// Registering the owner after an empty start can change the visible tools.
 			// Until Codex writes a rollout, this process is the only copy of the thread.
 			// Defer just the catalog restart and keep the launch digest for the next idle send.
@@ -1732,6 +1733,7 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 			if cleanCodex {
 				p.cx.cleanBackgroundTerminals(context.WithoutCancel(ctx))
 			}
+			n.missingPersonaMCP.MarkRebuildAttempted(id)
 			if roleChangeCodex || restartForRecovery || ordinaryCodex {
 				p.forgetTaskInventory()
 				p.stop()
@@ -2323,6 +2325,7 @@ func (n *Node) readAssistant(p *assistantProc, r io.Reader) {
 				// set, assistant_round.go) would kill the turn. Not for a compaction's init, which comes right before its
 				// end (the compaction is work of its own: workingLocked).
 				p.mu.Lock()
+				toolsDisabled := p.model.TurnResumeToolsDisabled
 				if ev.Version != "" {
 					p.claudeVersion = ev.Version
 				}
@@ -2334,7 +2337,7 @@ func (n *Node) readAssistant(p *assistantProc, r io.Reader) {
 				p.mu.Unlock()
 				p.started()          // a round's process's start; any other's started with its first line
 				if ev.Tools != nil { // an interactive Claude Code's bridge names none (assistant_tui.go)
-					n.toolsAtStart(p.id, ev.Tools)
+					n.toolsAtStart(p.id, ev.Tools, !p.guest && p.personaMCPOnly && !toolsDisabled)
 				}
 				if resumed {
 					n.ttft.arm(p.id, time.Now(), "")

@@ -18,6 +18,15 @@ export function localUILabChoice(id: UILabId): boolean | null {
   } catch { return null; }
 }
 
+/** The lab the channel does not decide on the web yet: the direction bar's switch is read inside a display mode whose
+ *  every line the UI guard compares as written, so it follows the channel in a change of its own. */
+export const CHANNEL_LATER = "hide_leader_view_bar";
+
+/** What the manager's feature channel decides for a feature it lists (docs/architecture/feature-channels.md); undefined
+ *  from a manager without channels. Only a lab with no choice of its own falls back to it. */
+export const channelChoice = (assistant: Pick<AssistantInfo, "features"> | null | undefined, id: string) =>
+  id === CHANNEL_LATER ? undefined : assistant?.features?.find((f) => f.id === id)?.effective;
+
 export const TERMINAL_LABS_ID = "terminal";
 export const TERMINAL_LOCAL_OUTPUT_LABS_ID = "terminal-local-output";
 export const LABS_CATALOG = [...ASSISTANT_LABS, ...UI_LABS, TERMINAL_LABS_ID, TERMINAL_LOCAL_OUTPUT_LABS_ID] as const;

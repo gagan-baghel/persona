@@ -269,8 +269,7 @@ export struct AgentListPage {
   @Event onOpenTodo: (row: ResourceRow) => void = () => {};
   @Event onRepositoryOpen: (kind:string,key:string) => void = () => {};
   @Event onRepositoryChanged: (tree:ProjectWorktree,change:WorktreeChange) => void = () => {};
-  @Event onSearchMode: (editing: boolean) => void = () => {};
-  @Event onOpenHubUpdate: () => void = () => {};
+  @Event onSearchMode: (editing: boolean) => void = (_editing: boolean) => {};
   @Param dismissSearchRevision: number = 0;
   @Param closeSpaceDismissRevision: number = 0;
   @Param keyboardCommand: string = '';
@@ -3659,111 +3658,10 @@ export struct AgentListPage {
     }
   }
 
-  private showAppTooOldGuidance(): void {
-    const detail = this.model.hubCompatDetail || tr('hub_compat_app_too_old');
-    const message = detail + '\n\n' + tr('hub_compat_guidance_dialog_body');
-    this.getUIContext().showAlertDialog({
-      title: tr('hub_compat_guidance_dialog_title'),
-      message: message,
-      primaryButton: { value: tr('hub_compat_recheck'), action: () => { void this.model.recheckHubCompatibility(); } },
-      secondaryButton: { value: tr('confirm'), action: () => {} }
-    });
-  }
-
-  @Builder hubCompatBanner() {
-    if (this.model.hubCompat === 'appTooOld') {
-      Column({ space: Tokens.spaceXs }) {
-        Row({ space: Tokens.spaceS }) {
-          SymbolGlyph($r('sys.symbol.exclamationmark_triangle_fill'))
-            .fontSize('15vp')
-            .fontColor([Colors.danger])
-            .accessibilityLevel('no')
-          Text(tr('hub_compat_app_too_old_title'))
-            .fontSize(Tokens.typeSize('label', this.isCompact))
-            .minFontScale(Tokens.typeMinScale('label'))
-            .maxFontScale(Tokens.typeMaxScale('label'))
-            .fontWeight(FontWeight.Medium)
-            .fontColor(Colors.danger)
-            .layoutWeight(1)
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-            .id('agents.hub_compat.title')
-          Button(tr('hub_compat_open_guidance'), { buttonStyle: ButtonStyleMode.TEXTUAL })
-            .constraintSize({ minHeight: Tokens.controlBar })
-            .fontSize(Tokens.typeSize('label', this.isCompact))
-            .minFontScale(Tokens.typeMinScale('label'))
-            .maxFontScale(Tokens.typeMaxScale('label'))
-            .fontColor(Colors.link)
-            .labelStyle({ maxLines: 1, overflow: TextOverflow.Ellipsis })
-            .onClick(() => { Haptics.tap(); this.showAppTooOldGuidance(); })
-            .id('agents.hub_compat.guide')
-        }
-        .width('100%')
-        .alignItems(VerticalAlign.Center)
-        Text(this.model.hubCompatDetail || tr('hub_compat_app_too_old'))
-          .fontSize(Tokens.typeSize('secondary', this.isCompact))
-          .minFontScale(Tokens.typeMinScale('secondary'))
-          .maxFontScale(Tokens.typeMaxScale('secondary'))
-          .fontColor(Colors.ink)
-          .width('100%')
-          .id('agents.hub_compat.message')
-        Text(tr('hub_compat_app_too_old_guidance'))
-          .fontSize(Tokens.typeSize('caption', this.isCompact))
-          .minFontScale(Tokens.typeMinScale('caption'))
-          .maxFontScale(Tokens.typeMaxScale('caption'))
-          .fontColor(Colors.secondary)
-          .width('100%')
-          .id('agents.hub_compat.guidance')
-      }
-      .width('100%')
-      .alignItems(HorizontalAlign.Start)
-      .padding({ left: Tokens.page, right: Tokens.inset, top: Tokens.spaceS, bottom: Tokens.spaceS })
-      .backgroundColor(Colors.dangerWash)
-      .border({ width: { bottom: PhoneStyle.surfaceEdgeWidth(0.5) }, color: Colors.danger })
-      .id('agents.hub_compat.banner')
-    } else {
-      Row({ space: Tokens.spaceS }) {
-        SymbolGlyph($r('sys.symbol.exclamationmark_triangle_fill'))
-          .fontSize('15vp')
-          .fontColor([Colors.working])
-          .accessibilityLevel('no')
-        Text(this.model.hubCompatDetail || tr('hub_compat_hub_too_old'))
-          .fontSize(Tokens.typeSize('secondary', this.isCompact))
-          .minFontScale(Tokens.typeMinScale('secondary'))
-          .maxFontScale(Tokens.typeMaxScale('secondary'))
-          .fontColor(Colors.ink)
-          .layoutWeight(1)
-          .id('agents.hub_compat.message')
-        Button(tr('hub_compat_update_hub'), { buttonStyle: ButtonStyleMode.TEXTUAL })
-          .constraintSize({ minHeight: Tokens.controlBar })
-          .fontSize(Tokens.typeSize('label', this.isCompact))
-          .minFontScale(Tokens.typeMinScale('label'))
-          .maxFontScale(Tokens.typeMaxScale('label'))
-          .fontColor(Colors.link)
-          .onClick(() => { Haptics.tap(); this.onOpenHubUpdate(); })
-          .id('agents.hub_compat.update')
-        Button(tr('hub_compat_dismiss'), { buttonStyle: ButtonStyleMode.TEXTUAL })
-          .constraintSize({ minHeight: Tokens.controlBar })
-          .fontSize(Tokens.typeSize('label', this.isCompact))
-          .minFontScale(Tokens.typeMinScale('label'))
-          .maxFontScale(Tokens.typeMaxScale('label'))
-          .fontColor(Colors.secondary)
-          .onClick(() => { Haptics.tap(); this.model.dismissHubCompatNotice(); })
-          .id('agents.hub_compat.dismiss')
-      }
-      .width('100%')
-      .padding({ left: Tokens.page, right: Tokens.inset, top: Tokens.spaceXs, bottom: Tokens.spaceXs })
-      .backgroundColor(Colors.workingWash)
-      .alignItems(VerticalAlign.Center)
-      .id('agents.hub_compat.banner')
-    }
-  }
-
   build() {
     Stack({ alignContent: Alignment.Bottom }) {
     Column() {
       if (!this.externalSearchControls) this.filters()
-      if (!this.externalSearchControls && this.model.showHubCompatBanner()) this.hubCompatBanner()
       if (!this.rail && this.model.directoryUnavailableHubs.length > 0) {
         ForEach(this.model.directoryUnavailableHubs, (hubErr: ResourceRow) => {
           Text(formatDirectoryHubErrorRow({ profileId: hubErr.id, hubName: hubErr.title, reasonKey: hubErr.detail }, this.model.profiles.length, tr))

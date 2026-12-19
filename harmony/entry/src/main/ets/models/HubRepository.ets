@@ -161,7 +161,12 @@ export class HubRepository {
     } catch (error) {
       const evidence = error instanceof HttpFailure ? error as Object as RouteAbsenceEvidence : undefined;
       const legacyPath = legacyPathForTaskPath(path, method);
-      if (!evidence || !legacyPath || !mayRetryLegacyPrefix(method, evidence)) throw error;
+      if (!evidence || !legacyPath || !mayRetryLegacyPrefix(method, evidence)) {
+        if (error instanceof Error) {
+          throw error;
+        }
+        throw HttpFailure.requestFailed(String(error));
+      }
       return this.transport.request(legacyPath, method, payload, op, messageRequestBytes, timeout, headers);
     }
   }
@@ -239,7 +244,12 @@ export class HubRepository {
       } catch (error) {
         const evidence = error instanceof HttpFailure ? error as Object as RouteAbsenceEvidence : undefined;
         const legacyPath = legacyPathForTaskPath(path, verb);
-        if (!evidence || !legacyPath || !mayRetryLegacyPrefix(verb, evidence)) throw error;
+        if (!evidence || !legacyPath || !mayRetryLegacyPrefix(verb, evidence)) {
+          if (error instanceof Error) {
+            throw error;
+          }
+          throw HttpFailure.requestFailed(String(error));
+        }
         const res = await this.transport.requestWithResponse(legacyPath, verb, payload, op, allowNotModified, undefined, extraHeaders);
         return {
           status: res.status,

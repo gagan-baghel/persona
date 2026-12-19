@@ -15,6 +15,12 @@ import (
 	"github.com/nwverse/persona/server/internal/textfmt"
 )
 
+// FindListedMachineSession is FindListedSession among the rows of list on machine (or on none named).
+func FindListedMachineSession(list []proto.Session, machine, id string) (proto.Session, bool) {
+	other := func(c proto.Session) bool { return c.MachineID != "" && c.MachineID != machine }
+	return FindListedSession(slices.DeleteFunc(slices.Clone(list), other), id)
+}
+
 // FindListedSession finds the row in list with SessionID == id, else the unique row whose Aliases name id.
 func FindListedSession(list []proto.Session, id string) (proto.Session, bool) {
 	var aliasMatch proto.Session

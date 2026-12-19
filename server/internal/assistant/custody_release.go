@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/archiveread"
 	"github.com/nwverse/persona/server/internal/assistant/custody"
 	"github.com/nwverse/persona/server/internal/assistant/idleclose"
 	"github.com/nwverse/persona/server/internal/assistant/relaypriority"
@@ -128,7 +129,7 @@ func (s *Service) custodyReleaseStop(ctx context.Context, req custodyReleaseRequ
 func (s *Service) custodyReleaseClose(ctx context.Context, req custodyReleaseRequest, authorized bool) (custodyReleaseResult, error) {
 	am, c := req.Target, req.Session
 	who := fmt.Sprintf("%s on %s (session %s)", agentLabel(c), am.Name, c.SessionID)
-	if agentCloseBusy(c) {
+	if archiveread.CloseBusy(c) {
 		return custodyReleaseResult{}, archiveToolError(who, archiveBusyRefusal(c, true))
 	}
 	fleetAuto := false

@@ -9,5 +9,8 @@
   "copy_failed": "复制失败",
   "waiting_confirm": "正在等待你在 {app} 中确认…",
   "unsupported": "当前页面无法显示此步骤。请刷新页面加载最新网页版，然后点击「重新开始」。",
-  "restart": "重新开始"
+  "restart": "重新开始",
+  "redirect_uri": "回调地址（Redirect URI）",
+  "open_authorization": "打开授权页面",
+  "waiting_authorization": "正在等待授权…"
 }

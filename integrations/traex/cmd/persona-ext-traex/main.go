@@ -50,6 +50,10 @@ func main() {
 	if err != nil {
 		log.Fatalf("persona-ext-traex: %v", err)
 	}
+	// The standalone process has no in-process owner callback: bridge every
+	// app-server approval to the node/owner over interaction.create, failing
+	// closed when the node cannot decide.
+	d.UseNodeApproval()
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
@@ -60,8 +64,18 @@ func main() {
 	log.Printf("persona-ext-traex %s started (home=%s)", version, d.Home())
 
 	// Publish an initial descriptor; the SDK already sent it in hello, but
-	// probing the CLI lets the descriptor carry its observed version.
+	// probing the CLI lets the descriptor carry its observed version. Wait for
+	// the first hello first: Start only launches the async connect loop, so a
+	// probe that publishes before readiness would be dropped and never retried
+	// while the connection stays up.
 	go func() {
+		readyCtx, cancelReady := context.WithTimeout(context.Background(), 15*time.Second)
+		if _, err := d.WaitReady(readyCtx); err != nil {
+			cancelReady()
+			log.Printf("persona-ext-traex: CLI probe skipped: node not ready: %v", err)
+			return
+		}
+		cancelReady()
 		probeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		if changed, err := d.ProbeAndPublish(probeCtx); err != nil {

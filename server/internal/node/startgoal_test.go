@@ -195,7 +195,7 @@ func TestStartGoalRefusedBeforeAnythingStarts(t *testing.T) {
 // host can: botmux may hand /goal to the agent as a plain message.
 func TestStartGoalRefusedInAScreenlessHost(t *testing.T) {
 	n, f, home := herdrNode(t)
-	n.hosts.Set(append(n.hosts.All(), &botmuxHost{})...)
+	n.hosts.Set(append(n.hosts.All(), &bmxStubHost{})...)
 	cwd := mkdir(t, filepath.Join(home, "project"))
 	_, err := request(t, n, "session.start", map[string]any{"cwd": cwd, "workspace_id": "w1", "prompt": "x", "launcher": "codex",
 		"host": "botmux", "goal": "done"})

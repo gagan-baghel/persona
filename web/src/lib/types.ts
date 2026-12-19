@@ -1703,6 +1703,19 @@ export interface FormerMain {
 /** The hub returns null until a choice is saved. Older hubs omit unsupported fields. */
 export type UILabChoice = boolean | null;
 
+/** How early an assistant turns on new features (docs/architecture/feature-channels.md). */
+export type FeatureChannel = "stable" | "beta" | "dev";
+
+/** What the manager decides for one registered feature on GET /api/v1/assistant, while it names `feature_channels`. */
+export interface FeatureDecision {
+  id: string;
+  stage: "dev" | "beta" | "stable" | "deprecated";
+  effective: boolean;
+  source: "lock" | "dependency" | "override" | "file_default" | "kept_previous" | "channel";
+  /** Omitted by managers from before it: read as "none". */
+  cost?: "model" | "none";
+}
+
 /** Optional Hub GitHub authentication status for PR delivery checks (read-only; omitted on older hubs). */
 export interface GitHubAuthStatus {
   state: "ready" | "missing" | "error";
@@ -1726,6 +1739,10 @@ export interface AssistantInfo extends TodoReadMetadata {
   code_projects?: UILabChoice;
   /** Hide the pinned Focused/Full log switch bar in direction conversations (#33228); null until a choice is saved. */
   hide_leader_view_bar?: UILabChoice;
+  /** The feature channel and what it decides; omitted by managers without `feature_channels`. */
+  feature_channel?: FeatureChannel;
+  features?: FeatureDecision[];
+  feature_channel_changes?: Partial<Record<FeatureChannel, { on: string[]; off: string[] }>>;
   /** The manager that answered, including the default whose request carried no manager header. */
   manager?: string;
   dictation_transcription_mode?: "auto" | "hub" | "device";

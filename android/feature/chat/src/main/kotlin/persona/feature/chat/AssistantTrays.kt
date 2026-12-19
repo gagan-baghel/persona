@@ -30,6 +30,7 @@ import androidx.compose.ui.unit.constrainWidth
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
@@ -355,6 +356,21 @@ internal fun AssistantTrays(host: AssistantTaskHost, state: AssistantTrayState,
     }
     val bySession = remember(host.sessions) { host.sessions.associateBy { it.key } }
     val context = LocalContext.current
+    val resources = LocalResources.current
+    val feedback = LocalAppFeedback.current
+    val finishedStore = remember(context) { FinishedClearedStore(context) }
+    var finishedRevision by remember(finishedStore) { mutableIntStateOf(0) }
+    DisposableEffect(finishedStore) {
+        val unregister = finishedStore.observe { finishedRevision++ }
+        onDispose { unregister() }
+    }
+    val cleared = remember(finishedStore, finishedRevision) { finishedStore.read() }
+    fun clearFinished(completions: Map<String, Long>, message: String) {
+        finishedStore.clear(completions)
+        feedback?.notice(message, FeedbackAction(resources.getString(R.string.chat_tray_finished_undo)) {
+            finishedStore.undo(completions)
+        })
+    }
     val restores = remember(context) { TodoRestores(context) }
     var restoredMap by remember(restores) { mutableStateOf(restores.read()) }
     DisposableEffect(restores) {
@@ -373,7 +389,15 @@ internal fun AssistantTrays(host: AssistantTaskHost, state: AssistantTrayState,
     val trayApplied = remember(ownEntries, hubTray, todos) {
         withTrayRunning(ownEntries, hubTray, todos)
     }
-    val entries = trayApplied.entries
+    val entries = remember(trayApplied.entries, cleared) {
+        val all = trayApplied.entries
+        if (cleared.isEmpty()) all else all.copy(finished = all.finished.filterNot { entry ->
+            cleared[entry.todo.id]?.let { it >= entry.at } == true
+        })
+    }
+    val seen = remember(entries.finished) {
+        entries.finished.filterNot { it.fresh }.associate { it.todo.id to it.at }
+    }
     val runningProjection = rememberRunningTrayProjection(
         entries = entries,
         todos = todos,
@@ -484,6 +508,9 @@ internal fun AssistantTrays(host: AssistantTaskHost, state: AssistantTrayState,
                                 enabled = enabled,
                                 busy = busy,
                                 heldLoading = heldLoading,
+                                onDismissSeen = if (seen.isEmpty()) null else ({
+                                    clearFinished(seen, resources.getString(R.string.chat_tray_finished_cleared_seen))
+                                }),
                             ),
                         )
                     }
@@ -608,7 +635,10 @@ internal fun AssistantTrays(host: AssistantTaskHost, state: AssistantTrayState,
                                 JEmptyState(stringResource(R.string.chat_tray_finished_empty), "", icon = PersonaIcons.success)
                             }
                             items(entries.finished, key = { "finished:${it.key}" }) { entry ->
-                                FinishedRow(entry, host, feed, bySession, scope)
+                                FinishedRow(entry, host, feed, bySession, scope) {
+                                    clearFinished(mapOf(entry.todo.id to entry.at),
+                                        resources.getString(R.string.chat_tray_finished_removed, entry.todo.title))
+                                }
                             }
                         }
                         AssistantTray.HeldPushes -> {
@@ -832,6 +862,7 @@ private fun trayPanelAction(
     enabled: Boolean,
     busy: Boolean,
     heldLoading: Boolean,
+    onDismissSeen: (() -> Unit)?,
 ): (@Composable RowScope.() -> Unit)? = when {
     tray == AssistantTray.NeedsYou && (acceptBatch != null || approvals.isNotEmpty()) -> ({
         if (approvals.isNotEmpty()) {
@@ -861,6 +892,14 @@ private fun trayPanelAction(
         }
     })
     tray == AssistantTray.Running || tray == AssistantTray.Parked || tray == AssistantTray.Finished -> ({
+        if (tray == AssistantTray.Finished) onDismissSeen?.let { onDismiss ->
+            JButton(
+                text = stringResource(R.string.chat_tray_finished_clear_seen),
+                onClick = onDismiss,
+                kind = JButtonKind.Quiet,
+                size = JButtonSize.Small,
+            )
+        }
         JButton(
             stringResource(R.string.chat_tasks_dock_all, dockCount),
             { host.sheet.value = TaskSheet.Board },
@@ -1660,7 +1699,7 @@ private fun TrayOutcomeRow(entry: NeedsYouEntry.Task, host: AssistantTaskHost, e
  */
 @Composable
 private fun FinishedRow(entry: FinishedEntry, host: AssistantTaskHost, feed: List<FeedItem>, sessions: Map<SessionKey, Session>,
-    scope: kotlinx.coroutines.CoroutineScope) {
+    scope: kotlinx.coroutines.CoroutineScope, onDismiss: () -> Unit) {
     val palette = PersonaTheme.palette
     val todo = entry.todo
     val lead = host.tasks.lead(todo, sessions.values.toList())
@@ -1684,7 +1723,16 @@ private fun FinishedRow(entry: FinishedEntry, host: AssistantTaskHost, feed: Lis
             }
         } else JIcon(PersonaIcons.done, decorative = true, size = Tokens.Size.iconXS, tint = palette.positive)
     }, trailing = {
-        Text(if (entry.fresh) CoreText.of(CoreText.Key.StateJustFinished).text() else stringResource(R.string.chat_tray_finished_done),
-            style = PersonaTheme.type.micro, color = if (entry.fresh) unseen.text else palette.ink3, maxLines = 1)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(if (entry.fresh) CoreText.of(CoreText.Key.StateJustFinished).text() else stringResource(R.string.chat_tray_finished_done),
+                style = PersonaTheme.type.micro, color = if (entry.fresh) unseen.text else palette.ink3, maxLines = 1)
+            JIconButton(
+                icon = PersonaIcons.close,
+                contentDescription = stringResource(R.string.chat_tray_finished_remove, todo.title),
+                onClick = onDismiss,
+                raised = false,
+                tint = palette.ink3,
+            )
+        }
     })
 }

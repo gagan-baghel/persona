@@ -3,10 +3,12 @@ package recording
 import (
 	"context"
 	"errors"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/sdk/go/kbdoc"
 	"github.com/nwverse/persona/server/extensions/recording/livealgo"
 	"github.com/nwverse/persona/server/internal/kbwire"
 	"github.com/nwverse/persona/server/internal/modules/recording/writers"
@@ -202,7 +204,16 @@ func (s *Recordings) attendLook(ctx context.Context, id string) time.Time {
 		s.logf("meeting %s: %v", short(id), err)
 		return now.Add(feedRetry)
 	case r.RoomMeeting():
-		store := roomStore{writers: w, photoImage: e.PhotoImage, artifactImage: e.ArtifactImage}
+		kb := e.RecordingCore().KBDoc()
+		store := roomStore{
+			writers: w,
+			photoImage: func(ctx context.Context, id string, n int) (string, []byte, error) {
+				return writers.ReadAssetDoc(ctx, kb, recordingwire.ID(id), kbdoc.AssetID("photo-"+strconv.Itoa(n)))
+			},
+			artifactImage: func(ctx context.Context, id string, n int) (string, []byte, error) {
+				return writers.ReadAssetDoc(ctx, kb, recordingwire.ID(id), kbdoc.AssetID("artifact-"+strconv.Itoa(n)))
+			},
+		}
 		return s.roomLook(ctx, store, id, l, r, now) // its own room attends it (meeting_room.go)
 	case l.EndFed:
 		return time.Time{} // later changes are stored but feed nothing

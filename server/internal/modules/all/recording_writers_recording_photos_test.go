@@ -133,7 +133,7 @@ func TestPhotosStoredAndListed(t *testing.T) {
 	if md := readFile(t, e, recID, photosText); md != want {
 		t.Fatalf("photos.md %q, want %q", md, want)
 	}
-	if texts := e.PhotoTexts(recID); len(texts) != 3 || texts[0] != (recordingwire.PhotoText{N: 1, At: 12.5, Caption: "白板", Text: "Q3 预算\n  第二行"}) {
+	if texts := e.Engine.PhotoTexts(recID); len(texts) != 3 || texts[0] != (recordingwire.PhotoText{N: 1, At: 12.5, Caption: "白板", Text: "Q3 预算\n  第二行"}) {
 		t.Fatalf("texts %+v", texts)
 	}
 
@@ -217,7 +217,7 @@ func TestPhotoDelete(t *testing.T) {
 	if mime, data, err := roe.PhotoImage(recID, 1); err != nil || mime != recordingwire.PhotoJPEG || string(data) != "image bytes 1" {
 		t.Fatalf("read-only image %q %v", data, err)
 	}
-	if texts := roe.PhotoTexts(recID); len(texts) != 2 || texts[0].Caption != "第一张" {
+	if texts := roe.Engine.PhotoTexts(recID); len(texts) != 2 || texts[0].Caption != "第一张" {
 		t.Fatalf("read-only texts %+v", texts)
 	}
 

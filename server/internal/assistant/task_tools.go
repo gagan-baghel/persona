@@ -1,7 +1,6 @@
 package assistant
 
 import (
-	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -12,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/assistant/inboxview"
+	"github.com/nwverse/persona/server/internal/assistant/reqbody"
 	taskview "github.com/nwverse/persona/server/internal/assistant/task/projection"
 	"github.com/nwverse/persona/server/internal/assistant/tododir"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -57,7 +57,7 @@ func (s *Service) toolTaskList(ctx context.Context, args json.RawMessage) (strin
 		Limit  *int                          `json:"limit"`
 		Cursor *assistantwire.TaskPageCursor `json:"cursor"`
 	}
-	if err := decodeTaskToolArgs(args, &in); err != nil {
+	if err := reqbody.DecodeTaskArgs(args, &in, "filter, query, limit, cursor"); err != nil {
 		return "", err
 	}
 	filter := in.Filter
@@ -102,7 +102,7 @@ func (s *Service) toolTaskGet(ctx context.Context, args json.RawMessage) (string
 		taskToolTarget
 		View string `json:"view"`
 	}
-	if err := decodeTaskToolArgs(args, &in); err != nil {
+	if err := reqbody.DecodeTaskArgsWithAlias(args, &in, "id", "todo_id", "id*, view"); err != nil {
 		return "", err
 	}
 	t, _, found, err := s.viewedTodoRuns(ctx, strings.TrimSpace(in.ID.String()), false, false)
@@ -135,7 +135,7 @@ func (s *Service) toolTaskCreate(ctx context.Context, machine, self string, args
 		Notes     string  `json:"notes"`
 		WaitingOn *string `json:"waiting_on"`
 	}
-	if err := decodeTaskToolArgs(args, &in); err != nil {
+	if err := reqbody.DecodeTaskArgs(args, &in, "title*, notes, waiting_on"); err != nil {
 		return "", err
 	}
 	title := strings.TrimSpace(in.Title)
@@ -165,7 +165,7 @@ func (s *Service) toolTaskUpdate(ctx context.Context, machine, self string, args
 		Quiet     *bool   `json:"quiet"`
 		WaitingOn *string `json:"waiting_on"`
 	}
-	if err := decodeTaskToolArgs(args, &in); err != nil {
+	if err := reqbody.DecodeTaskArgsWithAlias(args, &in, "id", "todo_id", "id*, title, notes, quiet, waiting_on"); err != nil {
 		return "", err
 	}
 	edit, err := tododir.ExternalWait(in.WaitingOn)
@@ -213,13 +213,4 @@ func (s *Service) taskToolTodo(ctx context.Context, id assistantwire.TaskID) (To
 		err = db.ErrTodoNotFound
 	}
 	return task, err
-}
-
-func decodeTaskToolArgs(args json.RawMessage, input any) error {
-	dec := json.NewDecoder(bytes.NewReader(args))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(input); err != nil {
-		return fmt.Errorf("arguments: %w", err)
-	}
-	return nil
 }

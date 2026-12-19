@@ -2094,10 +2094,11 @@ export interface AuthStatus {
 }
 
 /**
- * What an auth.step prompt shows: device_code, qr, or loopback_oauth. Absent (or empty in Go) means fields to fill.
+ * What an auth.step prompt shows: device_code, qr, loopback_oauth, or fixed-path oauth2. Absent (or empty in Go)
+ * means fields to fill.
  */
-export type AuthPromptKind = "device_code" | "qr" | "loopback_oauth";
-export const AUTH_PROMPT_KINDS: readonly AuthPromptKind[] = ["device_code", "qr", "loopback_oauth"];
+export type AuthPromptKind = "device_code" | "qr" | "loopback_oauth" | "oauth2";
+export const AUTH_PROMPT_KINDS: readonly AuthPromptKind[] = ["device_code", "qr", "loopback_oauth", "oauth2"];
 
 /** A AuthPromptKind this app does not know, kept as it came. */
 export interface UnknownAuthPromptKind {
@@ -2115,21 +2116,20 @@ export function parseAuthPromptKind(raw: string): AuthPromptKind | UnknownAuthPr
 }
 
 /**
- * Opaque CSRF state returned on a loopback_oauth prompt and echoed back on the loopback callback. Free text, not a
- * closed set.
+ * Opaque CSRF state returned on a browser OAuth prompt and echoed back on the callback. Free text, not a closed set.
  */
 export type AuthPromptState = string;
 
 /**
- * auth.step: step "" starts over; values are the fields of the step before; callback_url is an optional loopback HTTP
- * callback URL offered by a client that supports loopback_oauth.
+ * auth.step: step "" starts over; values are the fields of the step before; callback_url is an optional host-provided
+ * fixed OAuth redirect URI or an explicit client loopback callback.
  */
 export interface AuthStepParams {
   step: string;
   values?: Record<string, string>;
   /**
-   * Optional loopback HTTP callback URL (http://127.0.0.1:<port>/..., http://localhost:<port>/..., or
-   * http://[::1]:<port>/...) for loopback_oauth.
+   * Optional host-provided HTTPS or local loopback fixed OAuth redirect URI, or an explicit loopback HTTP callback
+   * for loopback_oauth.
    */
   callback_url?: string;
 }
@@ -2144,17 +2144,18 @@ export interface AuthField {
 /**
  * auth.step's answer, the connectors' Prompt: fields to fill, a device code (url to open, user_code to enter), a QR
  * code (url, scanned with another app), loopback_oauth (url to open in the browser and opaque state checked on
- * callback), or done. For device_code and qr the app asks the same step again (no values) every interval seconds.
+ * callback), or done. For device_code, qr and oauth2 the app asks the same step again (no values) every interval
+ * seconds.
  */
 export interface AuthPrompt {
   step?: string;
   fields?: AuthField[];
-  /** Absent or empty: fields to fill; device_code; qr; loopback_oauth. */
+  /** Absent or empty: fields to fill; device_code; qr; loopback_oauth; oauth2. */
   kind?: AuthPromptKind;
   url?: string;
   /**
-   * Opaque state for loopback_oauth, echoed on the loopback callback and verified before submitting the authorization
-   * code.
+   * Opaque state for loopback_oauth or oauth2, echoed on the callback and verified before submitting the
+   * authorization code.
    */
   state?: AuthPromptState;
   user_code?: string;
@@ -6454,11 +6455,11 @@ export type ConnectorTagKey = "repo" | "chat" | "sender" | "branch" | (string & 
 export const CONNECTOR_TAG_KEYS = ["repo", "chat", "sender", "branch"] as const;
 
 /**
- * ConnectorPrompt.kind besides fields to fill in (empty): a code to enter on a web page, or a URL to scan as a QR
- * code. For both the app asks the same step again, without values, every interval seconds.
+ * ConnectorPrompt.kind besides fields to fill in (empty): device_code, qr, or oauth2 browser authorization. The app
+ * asks the same step again, without values, every interval seconds.
  */
-export type ConnectorPromptKind = "device_code" | "qr" | (string & {});
-export const CONNECTOR_PROMPT_KINDS = ["device_code", "qr"] as const;
+export type ConnectorPromptKind = "device_code" | "qr" | "oauth2" | (string & {});
+export const CONNECTOR_PROMPT_KINDS = ["device_code", "qr", "oauth2"] as const;
 
 /**
  * What connector.posts.put says of each post: first time in the archive, its comment count moved, or refused (no id,
@@ -7324,6 +7325,9 @@ export interface ConnectorInboxThing {
   mentioned?: boolean;
   /** The thread as text, for triage, drafting and the AI twin. */
   context?: string;
+  content_coverage?: ConnectorContentCoverage;
+  /** Short machine code explaining partial or opaque content extraction. */
+  content_coverage_reason?: string;
   at?: string;
   /** Marks the newest move: a different last adds to the open item. */
   last?: string;
@@ -7382,6 +7386,27 @@ export interface ConnectorInboxThing {
   owner_promise?: ConnectorOwnerPromise;
   owner_response?: ConnectorOwnerResponse;
   channel?: ConnectorThingChannel;
+}
+
+/**
+ * Worst extracted visibility across the item's new activity batch (opaque > partial > full).
+ */
+export type ConnectorContentCoverage = "full" | "partial" | "opaque";
+export const CONNECTOR_CONTENT_COVERAGES: readonly ConnectorContentCoverage[] = ["full", "partial", "opaque"];
+
+/** A ConnectorContentCoverage this app does not know, kept as it came. */
+export interface UnknownConnectorContentCoverage {
+  unknown: string;
+}
+
+/** A raw ConnectorContentCoverage: one this app knows, or UnknownConnectorContentCoverage with the raw value. */
+export function parseConnectorContentCoverage(raw: string): ConnectorContentCoverage | UnknownConnectorContentCoverage {
+  const known = CONNECTOR_CONTENT_COVERAGES.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownConnectorContentCoverage = { unknown: raw };
+  return unknown;
 }
 
 /**
@@ -8249,6 +8274,8 @@ export interface ConnectorSnapshotMeeting {
  */
 export interface ConnectorLoginParams {
   contribution: string;
+  /** Host-provided fixed OAuth redirect URI; absent on older hosts. */
+  callback_url?: string;
   step?: string;
   values?: Record<string, string>;
 }
@@ -8260,11 +8287,17 @@ export interface ConnectorLoginParams {
 export interface ConnectorPrompt {
   step?: string;
   fields?: ConnectorField[];
-  /** ConnectorPromptKind, or empty for fields. */
+  /**
+   * ConnectorPromptKind, or empty for fields. oauth2 opens url in a browser and polls this step; link carries the
+   * fixed redirect URI.
+   */
   kind?: string;
+  /** Opaque OAuth state generated by the connector. */
+  state?: string;
+  expires_at?: string;
   url?: string;
   user_code?: string;
-  /** Seconds between asks of a device_code or qr step. */
+  /** Seconds between asks of a device_code, qr or oauth2 step. */
   interval?: number;
   qr?: ConnectorQRCode;
   /** An absolute URL where this step's action is completed; empty means no link. */

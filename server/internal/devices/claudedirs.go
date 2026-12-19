@@ -338,7 +338,7 @@ func (m *Machine) reconfigureClaudeDirs(ctx context.Context) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
 	// botmux too: this can come between the connection and its own node.configure, and the session list that follows
-	// must not be the node's first word on it (an older hub's, node/hostbotmux.go useBotmux).
+	// must not be the node's first word on it (an older hub's, node/hostbotmux_bridge.go useBotmux).
 	dirs, configured := m.claudeDirsParams(ctx)
 	if err := m.call(ctx, "node.configure", map[string]any{"claude_dirs": dirs, "claude_config_dirs": configured,
 		"claude_dirs_blocked": m.blockedClaudeDirsParam(ctx), "agent_dirs_blocked": m.blockedAgentDirsParam(ctx),

@@ -46,6 +46,7 @@ export interface HubUpgradeDecisionView {
   readonly hardBlocked: boolean;
   readonly recoveryBlocked: boolean;
   readonly autoPausedForClientCompat: boolean;
+  readonly affectsInitiatingClient: boolean;
   readonly newlyIncompatibleCount: number;
   readonly previouslyIncompatibleCount: number;
   readonly visibleClients: HubUpgradeAffectedClient[];
@@ -92,7 +93,7 @@ export function evaluateHubCompat(
   }
   const minAppBuild = asInt(hello.min_app_build);
   const normalizedAppBuild = asInt(appBuild);
-  if (minAppBuild > 0 && normalizedAppBuild > 0 && normalizedAppBuild < minAppBuild) {
+  if (minAppBuild > 0 && normalizedAppBuild < minAppBuild) {
     return 'appTooOld';
   }
   const hubProtocol = asInt(hello.protocol);
@@ -292,6 +293,9 @@ export function parseHubUpgradeDecision(raw: Record<string, Object> | undefined 
   const autoEnabled = !!doc && doc['auto'] === true;
   const latestNewer = !!latest && latest['newer'] === true;
   const autoPausedForClientCompat = autoEnabled && risk === 'client_compat_warning' && latestNewer;
+  const affectsInitiatingClient = checks.some((check: HubUpgradeCheckSummary) =>
+    check.affected.includes('initiating_client')
+  );
   const errorMessage = asText(doc, 'error');
 
   return {
@@ -302,6 +306,7 @@ export function parseHubUpgradeDecision(raw: Record<string, Object> | undefined 
     hardBlocked,
     recoveryBlocked,
     autoPausedForClientCompat,
+    affectsInitiatingClient,
     newlyIncompatibleCount: newlyCount,
     previouslyIncompatibleCount: previouslyCount,
     visibleClients,

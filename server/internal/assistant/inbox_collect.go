@@ -10,7 +10,6 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/inboxage"
 	"github.com/nwverse/persona/server/internal/assistant/inboxrun"
 	"github.com/nwverse/persona/server/internal/assistant/inboxview"
-	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/assistant/urgentcall"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connector"
@@ -499,7 +498,7 @@ func (h inboxRunHost) Done(ctx context.Context, id string) error {
 }
 
 func (s *Service) inboxRunSettings() []ownSetting {
-	cfg := ownSetting{Setting: settings.InboxAutomationEntry(inboxrun.ConfigKey, []string{"get", "set"}),
+	cfg := ownSetting{Setting: inboxrun.AutomationEntry(inboxrun.ConfigKey, []string{"get", "set"}),
 		get: func(ctx context.Context) (string, error) { return inboxrun.ConfigJSON(ctx, s.Store()) },
 		set: func(ctx context.Context, raw json.RawMessage) (*ownChange, error) {
 			c, err := inboxrun.PrepareConfig(raw)
@@ -516,7 +515,7 @@ func (s *Service) inboxRunSettings() []ownSetting {
 				return "Inbox automation registration saved.", nil
 			}}, nil
 		}}
-	audit := ownSetting{Setting: settings.InboxAutomationEntry(inboxrun.AuditKey, []string{"get"}),
+	audit := ownSetting{Setting: inboxrun.AutomationEntry(inboxrun.AuditKey, []string{"get"}),
 		get: func(ctx context.Context) (string, error) { return inboxrun.AuditJSON(ctx, s.Store(), 50) }}
 	return []ownSetting{cfg, audit}
 }

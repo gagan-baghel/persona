@@ -42,6 +42,13 @@ var (
 	nonASCII = lazyre.New(`[^\x00-\x7f]+(?:[\s\p{P}]*[^\x00-\x7f]+)*`)
 	// long numbers: phone numbers, account and chat ids
 	longNumber = lazyre.New(`\+?\d[\d-]{6,}`)
+	// a bracketed word, which is how a log line names a computer ("[<id>] relay …")
+	bracketWord = lazyre.New(`\[[^\[\]\n]{1,64}\]`)
+	// what a bracket may hold and still leave: a process tag, errreport's marker, a number, a placeholder already there,
+	// or an error code a host name cannot be (host names have no "_")
+	keptBracket = lazyre.New(`^(?:slot [a-z0-9]+|reported|[0-9]+|<[a-z]+>|[a-z]+(?:_[a-z]+)+|[A-Z][A-Z0-9]*_[A-Z0-9_]+|E[A-Z]{2,})$`)
+	// the request id a hub request line starts with (http.go: "[%s] GET …"); a hex word anywhere else may be a computer
+	requestLineID = lazyre.New(`^\[[0-9a-fA-F-]{4,32}\] (?:GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS) `)
 )
 
 // SpanName is the name a span leaves with: its own when the allowlist has it or it is a route template
@@ -90,12 +97,14 @@ func (e *Egress) Bool(name string) bool { return e.is(name, kindBool) }
 func (e *Egress) is(name string, kind int) bool { return e != nil && keys[name].kind == kind }
 
 // Text is free text (a log line) as it may leave: scrubbed as an error report's message is, then without URLs, paths,
-// text outside ASCII and long numbers, and at most TextMost characters.
+// text outside ASCII and long numbers, every bracketed word that may name a computer (bracketed), and at most TextMost
+// characters.
 func (e *Egress) Text(s string) string {
 	if e == nil {
 		return ""
 	}
 	s = e.scrub.Message(s)
+	s = bracketed(s)
 	s = urlWord.ReplaceAllString(s, "<url>")
 	s = pathWord.ReplaceAllString(s, "<path>")
 	s = nonASCII.ReplaceAllString(s, "<text>")
@@ -104,4 +113,17 @@ func (e *Egress) Text(s string) string {
 		s = string([]rune(s)[:TextMost-1]) + "…"
 	}
 	return s
+}
+
+// bracketed is s with every bracketed word that may name a computer as [<machine>]: one the name list does not have
+// is caught by its brackets, rather too much than a name. A request line's id, a process tag ([slot a]), errreport's
+// [reported], a number, a placeholder or an error code stays.
+func bracketed(s string) string {
+	kept := requestLineID.FindString(s)
+	return kept + bracketWord.ReplaceAllStringFunc(s[len(kept):], func(m string) string {
+		if keptBracket.MatchString(m[1 : len(m)-1]) {
+			return m
+		}
+		return "[<machine>]"
+	})
 }

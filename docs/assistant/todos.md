@@ -397,8 +397,11 @@ without the write capability returns `409 tasks_contracts_unavailable` through t
 Core and legacy requests share the same task ID and write service. Changes through either API
 appear on the other. Both optional modules can be off while the Core writes are available.
 Create, edit, seen and quiet return `{"task": {...}}` with the committed task identity, title,
-notes, timestamps, quiet preference and any external run. Read task detail for live execution
-state and related records.
+notes, timestamps, quiet preference and any external run. A manager advertising `tasks_write_ack_v2` (#34745) also
+returns the additive `due_at`, `priority` (the closed `high`/`normal`/`low` set), `project` and `cancelled_at`
+scalars on that receipt, normalized with the same cancellation boundary rule as `TaskSummary`; older managers omit
+them and clients read the detail projection. The receipt carries the moment `due_at`, not the personal `due_date`
+day field. Read task detail for live execution state and related records.
 
 The assistant's `task_create` and `task_update` tools also take `waiting_on`: what the task waits for outside it (a
 deploy, a reply), saved as its external wait; an empty one clears it.

@@ -76,6 +76,7 @@ go server/internal/modules/*/... *
 go server/internal/modules/all core
 go server/internal/modules/all/node core
 go server/internal/modules/computer-use/nodebrowser computer-use
+go server/internal/modules/engines-extra/botmuxhost engines-extra
 web web/src/modules/*/... *
 gradle :module:* *
 # --- Go (server/, sdk/go/) ----------------------------------------------------------------------------------------
@@ -159,6 +160,7 @@ go server/internal/agentexec/t3code core
 go server/internal/agentexec/t3code/status core
 go server/internal/agentexec/t3code/visit core
 go server/internal/agentexec/t3code/visit/t3codevisittest core
+go server/internal/agentexec/usagequota core
 go server/internal/agentjson core
 go server/internal/agentprompt core
 go server/internal/agentref core
@@ -206,6 +208,7 @@ go server/internal/assistant/agentwait core
 go server/internal/assistant/agentcomm core
 go server/internal/assistant/agentpick core
 go server/internal/assistant/aisearch core
+go server/internal/assistant/aisearch/bm25 core
 go server/internal/assistant/archiveread core
 go server/internal/assistant/archiverecovery core
 go server/internal/assistant/aside core
@@ -345,12 +348,16 @@ go server/internal/assistant/inboxoffer core
 go server/internal/assistant/inboxoffer/inboxofferadapt core
 go server/internal/assistant/inboxoffer/inboxoffertest core
 go server/internal/assistant/inboxreconcile core
+go server/internal/assistant/inboxreconcile/integration core
 go server/internal/assistant/inboxread core
+go server/internal/assistant/inboxread/integration core
 go server/internal/assistant/inboxrun core
 go server/internal/assistant/inboxsend core
+go server/internal/assistant/inboxsend/integration core
 go server/internal/assistant/inboxtranslate core
 go server/internal/assistant/inboxview core
 go server/internal/assistant/inboxview/inboxviewtest core
+go server/internal/assistant/inboxview/integration core
 go server/internal/assistant/inboxvisibility core
 go server/internal/assistant/infoaccess core
 go server/internal/assistant/infotag core
@@ -383,6 +390,7 @@ go server/internal/assistant/freshness core
 go server/internal/assistant/inboxautoagent core
 go server/internal/assistant/inboxautoagent/integration core
 go server/internal/assistant/inboxcontext core
+go server/internal/assistant/inboxcontext/history core
 go server/internal/assistant/inboxcontext/integration core
 go server/internal/assistant/infotagcap core
 go server/internal/assistant/integrationcatalog core
@@ -422,6 +430,7 @@ go server/internal/assistant/models core
 go server/internal/assistant/models/fallback core
 go server/internal/assistant/models/headroom core
 go server/internal/assistant/models/probeutil core
+go server/internal/assistant/models/staleread core
 go server/internal/assistant/modruntime core
 go server/internal/assistant/modruntime/integration core
 go server/internal/assistant/nativearchive core
@@ -583,6 +592,7 @@ go server/internal/assistant/task/supervision core
 go server/internal/assistant/task/supervisionpolicy core
 go server/internal/assistant/task/taskapp core
 go server/internal/assistant/task/taskapp/integration core
+go server/internal/assistant/task/taskapp/roundbind core
 go server/internal/assistant/task/taskfiles core
 go server/internal/assistant/task/workspace core
 go server/internal/assistant/threadguard core
@@ -598,6 +608,7 @@ go server/internal/assistant/todo/journey/integration core
 go server/internal/assistant/todo/projection core
 go server/internal/assistant/todo/queuedplans core
 go server/internal/assistant/todo/roundread core
+go server/internal/assistant/todo/radar core
 go server/internal/assistant/todo/runtime core
 go server/internal/assistant/todo/state core
 go server/internal/assistant/todo/state/stateadapt core
@@ -611,7 +622,6 @@ go server/internal/assistant/todo/visual/integration core
 go server/internal/assistant/todopush core
 go server/internal/assistant/todocategory core
 go server/internal/assistant/tododir core
-go server/internal/assistant/todoradar core
 go server/internal/assistant/todohandoff core
 go server/internal/assistant/todolist core
 go server/internal/assistant/tonecard core
@@ -668,6 +678,7 @@ go server/internal/builtinext core
 go server/internal/bus core
 go server/internal/buswire core
 go server/internal/cachewarm core
+go server/internal/captureswire core
 go server/internal/carrier core
 go server/internal/changelogwire core
 go server/internal/channel core
@@ -872,7 +883,6 @@ go server/internal/node/assistantrecovery core
 go server/internal/node/bgmatch core
 go server/internal/node/bridgehub core
 go server/internal/node/checkpointrewind core
-go server/internal/node/claudediscovery core
 go server/internal/node/claudemodelpick core
 go server/internal/node/clipshare core
 go server/internal/node/codexapptest core
@@ -895,6 +905,7 @@ go server/internal/node/larkgateport core
 go server/internal/node/launchhook core
 go server/internal/node/localext core
 go server/internal/node/machinesexec core
+go server/internal/node/mcpcatalog core
 go server/internal/node/modelrunreg core
 go server/internal/node/netdiag core
 go server/internal/node/nodekit core

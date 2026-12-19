@@ -1,3 +1,4 @@
+import { OAuthStep } from "../OAuthStep";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { t } from "../../../i18n";
 import { errorText } from "../../../lib/api";
@@ -116,7 +117,7 @@ export function SignInStep({ name, prompt, values, busy, onChange, onSubmit, onR
           {prompt.error && <p role="alert" className="text-label text-red">{prompt.error}</p>}
         </div>
       )}
-      {view === "device_code" ? (
+      {view === "oauth2" ? <OAuthStep prompt={prompt} /> : view === "device_code" ? (
         <div className="flex flex-col gap-3 px-4 py-3">
           {prompt.qr?.rows.length ? (
             // The link carries the code (Lark's, #5818): scanning it on the phone needs nothing typed; the code and

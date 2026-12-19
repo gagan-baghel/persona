@@ -26,6 +26,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/startfailure"
 	taskprojection "github.com/nwverse/persona/server/internal/assistant/task/projection"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
+	"github.com/nwverse/persona/server/internal/assistant/task/taskapp/roundbind"
 	"github.com/nwverse/persona/server/internal/assistant/views"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/identity"
@@ -262,7 +263,7 @@ func (s *Service) reconnectedTurnEnd(machine string, sess proto.Session, observe
 		return
 	}
 	if taskapp.ProvenStoppedRow(sess) || sess.Status == proto.StatusUnknown {
-		s.noteProofRowAt(sess, conn, gen, false)
+		s.noteProofRowAt(sess, conn, gen, false, roundbind.RoundEnd(items))
 	}
 	if p, ok := s.fleetPrevious(machine)[sess.SessionID]; !ok || p.Status == proto.StatusWorking {
 		return // no longer listed, or working again: that is its turn now
@@ -454,7 +455,7 @@ func (s *Service) publishListAtArchiveMark(machine string, fixed ...uint64) ([]p
 		mark = fixed[0]
 	}
 	var list []proto.Session
-	var archived archivedPart
+	var archived archiveread.Part
 	var known bool
 	if apart {
 		list, archived, known = s.decoratedApart(machine, mark, markPublishedStates)
@@ -480,8 +481,8 @@ func (s *Service) publishListAtArchiveMark(machine string, fixed ...uint64) ([]p
 	hide = logicalrow.MergeHiddenKeys(hide, s.hiddenBackgroundRoundForks(pubCtx, machine, list))
 	hide = logicalrow.MergeHiddenKeys(hide, s.shadowedAssistantKeys(pubCfg, machine, list))
 	if apart {
-		hide = logicalrow.MergeHiddenKeys(hide, s.hiddenBackgroundRoundForks(pubCtx, machine, archived.rows))
-		hide = logicalrow.MergeHiddenKeys(hide, s.shadowedAssistantKeys(pubCfg, machine, archived.rows))
+		hide = logicalrow.MergeHiddenKeys(hide, s.hiddenBackgroundRoundForks(pubCtx, machine, archived.Rows))
+		hide = logicalrow.MergeHiddenKeys(hide, s.shadowedAssistantKeys(pubCfg, machine, archived.Rows))
 	}
 	reviewWorktrees := map[string]bool{}
 	for _, e := range mustSessionReviews(s) {
@@ -528,21 +529,21 @@ func (s *Service) toldList(machine string, list []proto.Session, orders *spaceor
 }
 
 // decoratedApart is decorated told apart at mark (archiveApplied.apart): the rows the apps see, folded as the whole list folds them, and the archived rows.
-func (s *Service) decoratedApart(machine string, mark uint64, opts ...inventoryOption) ([]proto.Session, archivedPart, bool) {
+func (s *Service) decoratedApart(machine string, mark uint64, opts ...inventoryOption) ([]proto.Session, archiveread.Part, bool) {
 	list, known := s.decoratedUnarchived(machine, true, opts...)
 	if !known {
-		return nil, archivedPart{}, false
+		return nil, archiveread.Part{}, false
 	}
 	a, _, err := s.applyArchives(context.Background(), machine, list, mark, true)
 	if err != nil {
 		s.logf("load agent archives: %v", err)
 	}
-	shown, archived := a.apart()
+	shown, archived := a.Apart()
 	// The archived rows are not listed in a fold (foldSessions): the visible ones fold as in the whole list, while archived stays in the subagent negative-cache retention set.
 	s.foldInventoryWithRetained(machine, shown, archived)
-	s.foldSubset(machine, archived.rows)
+	s.foldSubset(machine, archived.Rows)
 	s.decorateConversationWork(machine, shown)
-	s.decorateConversationWork(machine, archived.rows)
+	s.decorateConversationWork(machine, archived.Rows)
 	return shown, archived, true
 }
 
@@ -556,7 +557,7 @@ type archivedSent struct {
 }
 
 // tellArchived tells the hub machine's archived rows (fleet.archived) when they are not what it was told last, the reviewers in hide left out as from the list. sentMu is held.
-func (s *Service) tellArchived(machine string, part archivedPart, hide map[[2]string]bool) {
+func (s *Service) tellArchived(machine string, part archiveread.Part, hide map[[2]string]bool) {
 	f := &s.fleet
 	var hidden []string
 	for k := range hide {
@@ -565,20 +566,20 @@ func (s *Service) tellArchived(machine string, part archivedPart, hide map[[2]st
 		}
 	}
 	sort.Strings(hidden)
-	rows := make([]proto.Session, 0, len(part.rows))
-	for _, r := range part.rows {
+	rows := make([]proto.Session, 0, len(part.Rows))
+	for _, r := range part.Rows {
 		if !hide[[2]string{machine, r.SessionID}] {
 			rows = append(rows, r)
 		}
 	}
 	b, _ := json.Marshal(rows)
-	sent := archivedSent{of: part.of, listed: part.listed, hidden: strings.Join(hidden, "\n"), n: len(b), sum: sha256.Sum256(b)}
+	sent := archivedSent{of: part.Of, listed: part.Listed, hidden: strings.Join(hidden, "\n"), n: len(b), sum: sha256.Sum256(b)}
 	if last, ok := f.archived[machine]; ok && last == sent {
 		return
 	}
-	rows = slices.Grow(rows, len(part.keys))
-	for _, key := range part.keys {
-		if r := archiveRow(part.records[key]); !hide[[2]string{machine, r.SessionID}] {
+	rows = slices.Grow(rows, len(part.Keys))
+	for _, key := range part.Keys {
+		if r := archiveread.Row(part.Records[key]); !hide[[2]string{machine, r.SessionID}] {
 			rows = append(rows, r)
 		}
 	}

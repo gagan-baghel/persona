@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/localpath"
-	"github.com/nwverse/persona/server/internal/node/claudediscovery"
+	"github.com/nwverse/persona/server/internal/node/mcpcatalog"
 	"github.com/nwverse/persona/server/internal/nodeclient"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -68,7 +68,7 @@ func claudeRoots(home, dir string, readable func(string, time.Time) (string, boo
 			continue
 		}
 		seen[real] = true
-		if claudediscovery.DirHasParent(path) {
+		if mcpcatalog.DirHasParent(path) {
 			path = real
 		}
 		roots = append(roots, path)

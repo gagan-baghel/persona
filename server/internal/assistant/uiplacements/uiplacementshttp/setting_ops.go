@@ -61,10 +61,32 @@ func operations(state w.UIPlacementState, action string, raw json.RawMessage) ([
 	}
 	for i, raw := range in.Operations {
 		var op w.UIPlacementOp
-		if err := jsonv2.Unmarshal(raw, &op); err != nil || op.Target == nil || op.Target.ID == "" {
-			return nil, nil, fmt.Errorf("operation %d requires a target with scope, region_id and id", i+1)
+		if err := jsonv2.Unmarshal(raw, &op); err != nil || op.Target == nil {
+			return nil, nil, fmt.Errorf("operation %d requires a target with scope and region_id", i+1)
 		}
 		t := *op.Target
+		if op.Op == w.UIPlacementOpSetIndent {
+			if t.Scope == "" || t.RegionID == "" || t.ID != "" {
+				return nil, nil, fmt.Errorf("operation %d: set_indent requires a target with scope and region_id and no id", i+1)
+			}
+			if op.Indent == nil || *op.Indent == (w.UIPlacementIndent{}) {
+				return nil, nil, fmt.Errorf("operation %d: set_indent requires a non-empty indent", i+1)
+			}
+			if !hasIndentChoice(state.Recommendation.IndentChoices, t) {
+				return nil, nil, fmt.Errorf("operation %d: indentation is not offered for %s/%s", i+1, t.Scope, t.RegionID)
+			}
+			want := w.UIPlacementOp{Op: op.Op, Target: op.Target, Indent: op.Indent}
+			encoded, _ := json.Marshal(want)
+			canonical := jsontext.Value(encoded)
+			if raw.Canonicalize() != nil || canonical.Canonicalize() != nil || !bytes.Equal(raw, canonical) {
+				return nil, nil, fmt.Errorf("operation %d: unexpected fields for %s", i+1, op.Op)
+			}
+			ops = append(ops, op)
+			continue
+		}
+		if t.ID == "" {
+			return nil, nil, fmt.Errorf("operation %d requires a target with scope, region_id and id", i+1)
+		}
 		if !containsTarget(offered, t) {
 			return nil, nil, fmt.Errorf("operation %d: unknown location, surface or entry %s/%s/%s", i+1, t.Scope, t.RegionID, t.ID)
 		}
@@ -103,6 +125,12 @@ func operations(state w.UIPlacementState, action string, raw json.RawMessage) ([
 	return ops, nil, nil
 }
 
+func hasIndentChoice(choices []w.UIPlacementIndentChoices, t w.UIPlacementTarget) bool {
+	return slices.ContainsFunc(choices, func(c w.UIPlacementIndentChoices) bool {
+		return c.Scope == t.Scope && c.RegionID == t.RegionID
+	})
+}
+
 func containsTarget(index map[w.UIPlacementTarget]w.UIPlacementBucket, t w.UIPlacementTarget) bool {
 	id := t.ID
 	t.ID = ""
@@ -115,8 +143,11 @@ func resetOperations(state w.UIPlacementState, offered map[w.UIPlacementTarget]w
 		w.UIPlacementTarget
 		All bool `json:"all"`
 	}
-	if jsonv2.Unmarshal(raw, &req, jsonv2.RejectUnknownMembers(true)) != nil ||
-		req.All && req.UIPlacementTarget != (w.UIPlacementTarget{}) || !req.All && !containsTarget(offered, req.UIPlacementTarget) {
+	if jsonv2.Unmarshal(raw, &req, jsonv2.RejectUnknownMembers(true)) != nil {
+		return nil, errors.New("reset requires a known scope and region_id, optionally id, or {\"all\":true}")
+	}
+	known := containsTarget(offered, req.UIPlacementTarget) || req.ID == "" && hasIndentChoice(state.Recommendation.IndentChoices, req.UIPlacementTarget)
+	if req.All && req.UIPlacementTarget != (w.UIPlacementTarget{}) || !req.All && !known {
 		return nil, errors.New("reset requires a known scope and region_id, optionally id, or {\"all\":true}")
 	}
 	var ops []w.UIPlacementOp

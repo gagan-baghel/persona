@@ -252,6 +252,8 @@ func (d *Driver) handleApproval(ctx context.Context, req *appserver.ServerReques
 		return appserver.Accept(), nil
 	case DecisionAcceptSession:
 		return appserver.AcceptForSession(), nil
+	case DecisionCancel:
+		return appserver.Cancel(), nil
 	case DecisionDecline:
 		return appserver.Decline(reason), nil
 	default:

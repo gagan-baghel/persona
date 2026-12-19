@@ -531,7 +531,8 @@ func handle(ctx context.Context, version string, req request) (any, *rpcError) {
 			p.Arguments, copied = args, c
 		}
 		// Phone round trips, approvals and ask_user can take a while (the user may need to unlock the phone).
-		ctx, cancel := context.WithTimeout(ctx, CallTimeout)
+		// Only the explicit read-only KB query set gets the shorter ceiling in quick_read_timeout.go.
+		ctx, cancel, quickRead := withToolCallTimeout(ctx, p.Name)
 		defer cancel()
 		// pane: an agent's MCP server has no session id of its own; the node knows the session in its pane
 		// (report_to_supervisor and the todo tools need to know whose call it is: node callerTools).
@@ -573,6 +574,9 @@ func handle(ctx context.Context, version string, req request) (any, *rpcError) {
 		}
 		line, err := nodeclient.DurableReportCall(ctx, call, callNode)
 		if err != nil {
+			if quickRead && !errors.Is(err, nodeclient.ErrNoNode) && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				return toolResult(proto.TextResult(quickKBTimeoutText(p.Name), true)), nil
+			}
 			return toolResult(proto.TextResult(callFailure(ctx, err), true)), nil
 		}
 		var res proto.ToolResult

@@ -36,6 +36,7 @@ import (
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/sessionexec"
+	"github.com/nwverse/persona/server/internal/writeboundary"
 )
 
 // assistantOnRuntime is assistantAgent's answer for a launcher a runtime offers as an assistant launcher.
@@ -468,7 +469,7 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 		turn["restart_worker"] = true
 	}
 	if main && isAgy {
-		writeProfile.apply(turn, h)
+		writeboundary.ApplyRuntimeProfile(turn, writeProfile, h.supportsWriteProfiles())
 	}
 	if memDir != "" {
 		turn["memory_dir"] = memDir
@@ -509,7 +510,7 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 	if startedNew {
 		startParams := map[string]any{"cwd": cwd, "assistant": true}
 		if main && isAgy {
-			writeProfile.apply(startParams, h)
+			writeboundary.ApplyRuntimeProfile(startParams, writeProfile, h.supportsWriteProfiles())
 		}
 		if environment != nil {
 			startParams["env"] = environment

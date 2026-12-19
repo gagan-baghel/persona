@@ -27,6 +27,7 @@ type admissionLines struct {
 	freeDisk                       CardSide
 	runtimeBusyWait                CardSide
 	machines                       map[string]assistantwire.MachineAdmission
+	external                       map[string]assistantwire.ExternalSignalConfig
 	byDirection, byProject         map[string]int
 	groups                         map[string]models.LauncherGroup // by trimmed name
 	hubMachine                     string
@@ -57,6 +58,7 @@ func resolveAdmissionLines(l i18n.Lang, cfg assistantwire.AdmissionSettings, hub
 		hubWorking:  CardCountSide(cfg.HubMaxClaudeProcs, builtIn(strconv.Itoa(DefaultHubMaxClaudeProcs))),
 		freeDisk:    CardBytesSide(cfg.MinFreeDiskBytes, CardAbsent(i18n.T(l, "assistant-settings_tool.admission_disk_none"))),
 		machines:    cfg.Machines,
+		external:    cfg.ExternalSignals,
 		byDirection: cfg.DirectionCapByDirection,
 		byProject:   cfg.DirectionCapByProject,
 		groups:      map[string]models.LauncherGroup{},
@@ -113,6 +115,30 @@ func (v admissionLines) machineDisk(id string) CardSide {
 		return CardOwnExact(i18n.T(v.lang, "assistant-settings_tool.admission_disk_exempt"), "0 B")
 	}
 	return CardBytesSide(v.machines[id].MinFreeDiskBytes, v.freeDisk.AsGeneral(v.lang))
+}
+
+// machineExternal renders the optional node-reported signal policy for one computer.
+func (v admissionLines) machineExternal(id string) CardSide {
+	cfg, ok := v.external[id]
+	if !ok || !cfg.Enabled {
+		off := i18n.T(v.lang, "assistant-settings_tool.admission_external_off")
+		exact := fmt.Sprintf("enabled=false,heavy_max_age=%d,host_min=%d,host_max_age=%d",
+			cfg.HeavyJobsMaxAgeSeconds, cfg.HostMemoryMinAvailableBytes, cfg.HostMemoryMaxAgeSeconds)
+		return CardOwnExact(off, exact)
+	}
+	heavyAge := cfg.HeavyJobsMaxAgeSeconds
+	if heavyAge == 0 {
+		heavyAge = defaultExternalHeavyAgeSeconds
+	}
+	hostAge := cfg.HostMemoryMaxAgeSeconds
+	if hostAge == 0 {
+		hostAge = defaultExternalHostAgeSeconds
+	}
+	display := i18n.T(v.lang, "assistant-settings_tool.admission_external_on", i18n.Args{
+		"heavy_age": heavyAge, "host": HumanBytes(max(cfg.HostMemoryMinAvailableBytes, 0)), "host_age": hostAge})
+	exact := fmt.Sprintf("enabled=true,heavy_max_age=%d,host_min=%d,host_max_age=%d",
+		cfg.HeavyJobsMaxAgeSeconds, cfg.HostMemoryMinAvailableBytes, cfg.HostMemoryMaxAgeSeconds)
+	return CardOwnExact(display, exact)
 }
 
 // machineDedicated is one computer's dedicated capability list on the approval card.
@@ -226,6 +252,11 @@ func NamedChangeCard(l i18n.Lang, before, after assistantwire.AdmissionSettings,
 		line(i18n.T(l, "assistant-settings_tool.admission_machine_swap", machine), wasSwap, nowSwap)
 		line(i18n.T(l, "assistant-settings_tool.admission_machine_disk", machine), was.machineDisk(id), now.machineDisk(id))
 		line(i18n.T(l, "assistant-settings_tool.admission_machine_dedicated", machine), was.machineDedicated(id), now.machineDedicated(id))
+	}
+	for _, id := range both(slices.Collect(maps.Keys(was.external)), slices.Collect(maps.Keys(now.external))) {
+		machine := i18n.Args{"machine": CardName(label(computers, id))}
+		line(i18n.T(l, "assistant-settings_tool.admission_machine_external_signals", machine),
+			was.machineExternal(id), now.machineExternal(id))
 	}
 	windowLines(l, before, after, computers, &lines)
 	line(i18n.T(l, "assistant-settings_tool.admission_direction"), was.direction, now.direction)

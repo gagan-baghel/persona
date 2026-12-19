@@ -173,8 +173,9 @@ type (
 		Config   json.RawMessage `json:"config,omitempty"`
 	}
 	LoginParams struct {
-		Step   string            `json:"step,omitempty"`
-		Values map[string]string `json:"values,omitempty"`
+		CallbackURL string            `json:"callback_url,omitempty"`
+		Step        string            `json:"step,omitempty"`
+		Values      map[string]string `json:"values,omitempty"`
 	}
 	ChangesParams struct {
 		Cursor string `json:"cursor,omitempty"`

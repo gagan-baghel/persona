@@ -70,8 +70,6 @@ gitwrite_test.go 1
 guest_launcher_env_test.go 1
 herdragent_shell_test.go 1
 herdrinstall_test.go 1
-hostbotmux_test.go 4
-hostbotmux_turns_test.go 3
 hostherdr_sessions_test.go 1
 inbox_memory_policy_test.go 2
 inbox_model_policy_test.go 8

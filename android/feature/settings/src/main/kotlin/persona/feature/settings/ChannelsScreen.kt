@@ -361,7 +361,7 @@ private fun BindStep(channel: HubChannel, prompt: BindPrompt, bind: BindState, m
                 Waiting(stringResource(R.string.settings_src_channel_waiting_confirm, channel.label))
                 JButton(stringResource(R.string.settings_src_cancel), model::cancelBind, Modifier.fillMaxWidth(), kind = JButtonKind.Secondary)
             }
-            StepView.Unknown, StepView.Incomplete, StepView.LoopbackOAuth -> CannotDrawStep(prompt, bind.sending, { pageScope.launch { model.startBind() } }, model::cancelBind)
+            StepView.Unknown, StepView.Incomplete, StepView.LoopbackOAuth, StepView.OAuth2 -> CannotDrawStep(prompt, bind.sending, { pageScope.launch { model.startBind() } }, model::cancelBind)
             StepView.Fields -> {
                 prompt.fields.forEach { field ->
                     JTextField(bind.values[field.name].orEmpty(), { model.setValue(field.name, it) }, Modifier.fillMaxWidth(),

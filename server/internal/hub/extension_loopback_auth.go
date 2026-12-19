@@ -13,6 +13,9 @@ import (
 // same-machine Web extension sign-in. It never reflects any user, query, or extension string into HTML.
 func (h *Hub) extensionLoopbackAuthRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/auth/extension-loopback/{token}", h.handleExtensionLoopbackCallback)
+	mux.HandleFunc("GET /api/v1/auth/oauth/callback", func(w http.ResponseWriter, r *http.Request) {
+		httpauth.OAuthCallback(w, r, h.requestLang(r), h.dispatchLoopbackAuthCallback)
+	})
 }
 
 func (h *Hub) handleExtensionLoopbackCallback(w http.ResponseWriter, r *http.Request) {

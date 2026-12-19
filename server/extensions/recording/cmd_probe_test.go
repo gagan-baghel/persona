@@ -6,7 +6,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -21,11 +20,13 @@ func TestCmdRecordingBuildAndProbe(t *testing.T) {
 	if err != nil {
 		t.Skip("go toolchain not available")
 	}
-	_, thisFile, _, ok := runtime.Caller(0)
-	if !ok {
-		t.Fatal("cannot locate test source")
+	// go test runs a package's tests in its directory, which is this module's
+	// root. runtime.Caller would not do: under -trimpath (set in CI) it returns
+	// the import path, not a directory on disk.
+	moduleRoot, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("cannot locate the module root: %v", err)
 	}
-	moduleRoot := filepath.Dir(thisFile)
 
 	bin := filepath.Join(t.TempDir(), "recording")
 	buildCtx, cancelBuild := context.WithTimeout(context.Background(), 120*time.Second)

@@ -118,6 +118,24 @@ type AdmissionSettings struct {
 	// RepoPaths maps a repository remote to each machine's checkout path: remote -> machine id -> absolute path.
 	// It is the fallback when the source workspace's Git remote cannot be read or has no automatic mapping.
 	RepoPaths map[string]map[string]string `json:"repo_paths,omitempty"`
+	// ExternalSignals configures optional node-reported memory signals per computer id. A computer absent from the map
+	// has both signals disabled. The node-local file paths are configured on each node; the Hub only resolves freshness
+	// and the host freeze threshold from this setting.
+	ExternalSignals map[string]ExternalSignalConfig `json:"external_signals,omitempty"`
+}
+
+// ExternalSignalConfig is the Hub-side policy for the node-reported external signals. Zero durations select the
+// documented defaults. Missing, stale, invalid and older-node samples fail open.
+type ExternalSignalConfig struct {
+	// Enabled turns on consumption of this machine's node-reported summaries. False (the default) ignores them.
+	Enabled bool `json:"enabled,omitempty"`
+	// HeavyJobsMaxAgeSeconds ignores a heavy-task summary whose declaration is older than this; zero defaults to 180.
+	HeavyJobsMaxAgeSeconds int `json:"heavy_jobs_max_age_seconds,omitempty"`
+	// HostMemoryMinAvailableBytes freezes new starts while a fresh host sample is strictly below this value.
+	// It must be positive when host freshness is configured; zero disables the host freeze.
+	HostMemoryMinAvailableBytes int64 `json:"host_memory_min_available_bytes,omitempty"`
+	// HostMemoryMaxAgeSeconds ignores older host samples instead of freezing on stale data; zero defaults to 30.
+	HostMemoryMaxAgeSeconds int `json:"host_memory_max_age_seconds,omitempty"`
 }
 
 // MachineAdmission is one machine's line overrides.

@@ -39,7 +39,7 @@ func TestScheduleGrantModelEditsRevokeAuthorization(t *testing.T) {
 			if _, err := g.s.startPlan(schedule.ScheduleGranting(ownerStart(context.Background())), id, nil, false); err != nil {
 				t.Fatal(err)
 			}
-			waitFor(t, "first authorized start", func() bool { return fakeStarts(g.f) == 1 })
+			waitFor(t, "first authorized start", func() bool { return startCount(g.f) == 1 })
 			old, _ := taskByID(g.s, "deps")
 			if old.StartGrant == nil {
 				t.Fatal("owner's grant was not recorded")
@@ -63,8 +63,8 @@ func TestScheduleGrantModelEditsRevokeAuthorization(t *testing.T) {
 			}
 			g.s.grantScheduleKind(context.Background(), "deps", pending.Tasks[0])
 			edited, _ = taskByID(g.s, "deps")
-			if edited.StartGrant != nil || fakeStarts(g.f) != 1 {
-				t.Errorf("old pending plan changed the grant or started work: %+v starts=%d", edited.StartGrant, fakeStarts(g.f))
+			if edited.StartGrant != nil || startCount(g.f) != 1 {
+				t.Errorf("old pending plan changed the grant or started work: %+v starts=%d", edited.StartGrant, startCount(g.f))
 			}
 			g.s.schedule().EndRound(machine, session, "deps")
 			machine, session = g.round("deps", nil)
@@ -72,13 +72,13 @@ func TestScheduleGrantModelEditsRevokeAuthorization(t *testing.T) {
 				t.Fatalf("next round did not consume the saved override: %v", send)
 			}
 			id, out = g.plan(machine, session, "/wt/app/edited")
-			if !waitsForStart(out) || fakeStarts(g.f) != 1 {
-				t.Fatalf("edited round consumed old authorization: %s starts=%d", out, fakeStarts(g.f))
+			if !waitsForStart(out) || startCount(g.f) != 1 {
+				t.Fatalf("edited round consumed old authorization: %s starts=%d", out, startCount(g.f))
 			}
 			if _, err := g.s.startPlan(schedule.ScheduleGranting(ownerStart(context.Background())), id, nil, false); err != nil {
 				t.Fatal(err)
 			}
-			waitFor(t, "newly authorized start", func() bool { return fakeStarts(g.f) == 2 })
+			waitFor(t, "newly authorized start", func() bool { return startCount(g.f) == 2 })
 			patch(map[string]any{"time": "10:00"})
 			if unchanged, _ := taskByID(g.s, "deps"); unchanged.StartGrant == nil {
 				t.Fatal("a sparse timing edit revoked the unchanged model grant")
@@ -90,7 +90,7 @@ func TestScheduleGrantModelEditsRevokeAuthorization(t *testing.T) {
 			if _, out := g.plan(machine, session, "/wt/app/new-grant"); waitsForStart(out) {
 				t.Fatalf("new grant did not cover the configured round: %s", out)
 			}
-			waitFor(t, "automatic start with new grant", func() bool { return fakeStarts(g.f) == 3 })
+			waitFor(t, "automatic start with new grant", func() bool { return startCount(g.f) == 3 })
 			// Explicit clearing restores inheritance and revokes the configured grant atomically.
 			patch(map[string]any{"launcher": "", "model": "", "effort": "", "execution_machine_id": ""})
 			cleared, _ := taskByID(g.s, "deps")
@@ -110,7 +110,7 @@ func TestScheduleGrantModelEditsRevokeAuthorization(t *testing.T) {
 			if send["launcher"] != strings.TrimPrefix(base.Provider, "launcher.") || model != base.Model || effort != base.Effort {
 				t.Fatalf("cleared round did not consume inherited configuration: %v base=%+v", send, base)
 			}
-			if _, out := g.plan(machine, session, "/wt/app/cleared"); !waitsForStart(out) || fakeStarts(g.f) != 3 {
+			if _, out := g.plan(machine, session, "/wt/app/cleared"); !waitsForStart(out) || startCount(g.f) != 3 {
 				t.Fatalf("cleared round reused the configured grant: %s", out)
 			}
 		})
@@ -130,7 +130,7 @@ func TestScheduleGrantChecksAuthoritativeModelAfterRestart(t *testing.T) {
 	if send := g.f.lastSend(t); send["model"] != "changed-model" || send["effort"] != "low" {
 		t.Fatalf("restart did not consume the model record: %v", send)
 	}
-	if _, out := g.plan(machine, session, "/wt/app/after-restart"); !waitsForStart(out) || fakeStarts(g.f) != 0 {
+	if _, out := g.plan(machine, session, "/wt/app/after-restart"); !waitsForStart(out) || startCount(g.f) != 0 {
 		t.Fatalf("persisted legacy grant authorized the edited model: %s", out)
 	}
 }
@@ -151,10 +151,10 @@ func TestScheduleGrantDoesNotRebindAnInFlightRound(t *testing.T) {
 	if _, err := g.s.startPlan(schedule.ScheduleGranting(ownerStart(context.Background())), id, nil, false); err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, "new model's authorized start", func() bool { return fakeStarts(g.f) == 1 })
+	waitFor(t, "new model's authorized start", func() bool { return startCount(g.f) == 1 })
 	// The old conversation still consumed the original model: it cannot adopt that new grant.
 	g.setItems(oldItems)
-	if _, out := g.plan(machine, session, "/wt/app/old-round"); !waitsForStart(out) || fakeStarts(g.f) != 1 {
+	if _, out := g.plan(machine, session, "/wt/app/old-round"); !waitsForStart(out) || startCount(g.f) != 1 {
 		t.Fatalf("old round adopted the new binding's grant: %s", out)
 	}
 	g.s.schedule().EndRound(newMachine, newSession, "deps")
@@ -162,5 +162,5 @@ func TestScheduleGrantDoesNotRebindAnInFlightRound(t *testing.T) {
 	if _, out := g.plan(machine, session, "/wt/app/new-round"); waitsForStart(out) {
 		t.Fatalf("new round could not consume its own grant: %s", out)
 	}
-	waitFor(t, "new configured round's start", func() bool { return fakeStarts(g.f) == 2 })
+	waitFor(t, "new configured round's start", func() bool { return startCount(g.f) == 2 })
 }

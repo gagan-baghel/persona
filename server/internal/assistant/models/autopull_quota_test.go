@@ -237,8 +237,8 @@ func TestArchivedAndDeletedSessionsIgnoredForQuota(t *testing.T) {
 	deleted.SetQuotaScope("claude:scope-a")
 	d.setSessions("server", []proto.Session{archived, deleted})
 
-	if accountQuotaEvidence(&archived, now) || accountQuotaEvidence(&deleted, now) {
-		t.Fatal("accountQuotaEvidence must reject archived and deleted sessions")
+	if accountQuotaEvidenceFor(&archived, now, false) || accountQuotaEvidenceFor(&deleted, now, false) {
+		t.Fatal("accountQuotaEvidenceFor must reject archived and deleted sessions")
 	}
 	if _, blocked := s.ModelQuotaUnavailable(ctx, "server", "relay", "provider/deprecated-model"); blocked {
 		t.Fatal("archived session poisoned ModelQuotaUnavailable")

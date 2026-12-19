@@ -2113,8 +2113,8 @@ type AuthStatus struct {
 	ExpiresAt time.Time `json:"expires_at,omitzero"`
 }
 
-// AuthPromptKind: what an auth.step prompt shows: device_code, qr, or loopback_oauth. Absent (or empty in Go) means
-// fields to fill.
+// AuthPromptKind: what an auth.step prompt shows: device_code, qr, loopback_oauth, or fixed-path oauth2. Absent (or
+// empty in Go) means fields to fill.
 // A value this side does not know keeps its raw string and is not Valid.
 type AuthPromptKind string
 
@@ -2122,31 +2122,32 @@ const (
 	AuthPromptKindDeviceCode    AuthPromptKind = "device_code"
 	AuthPromptKindQr            AuthPromptKind = "qr"
 	AuthPromptKindLoopbackOauth AuthPromptKind = "loopback_oauth"
+	AuthPromptKindOauth2        AuthPromptKind = "oauth2"
 )
 
 // AuthPromptKinds are the values of AuthPromptKind, in order.
-var AuthPromptKinds = []AuthPromptKind{AuthPromptKindDeviceCode, AuthPromptKindQr, AuthPromptKindLoopbackOauth}
+var AuthPromptKinds = []AuthPromptKind{AuthPromptKindDeviceCode, AuthPromptKindQr, AuthPromptKindLoopbackOauth, AuthPromptKindOauth2}
 
 // Valid reports whether v is one of AuthPromptKinds.
 func (v AuthPromptKind) Valid() bool {
 	switch v {
-	case AuthPromptKindDeviceCode, AuthPromptKindQr, AuthPromptKindLoopbackOauth:
+	case AuthPromptKindDeviceCode, AuthPromptKindQr, AuthPromptKindLoopbackOauth, AuthPromptKindOauth2:
 		return true
 	}
 	return false
 }
 
-// AuthPromptState: opaque CSRF state returned on a loopback_oauth prompt and echoed back on the loopback callback.
+// AuthPromptState: opaque CSRF state returned on a browser OAuth prompt and echoed back on the callback.
 // It is free text, not a closed set of values.
 type AuthPromptState string
 
 // AuthStepParams: auth.step: step "" starts over; values are the fields of the step before; callback_url is an
-// optional loopback HTTP callback URL offered by a client that supports loopback_oauth.
+// optional host-provided fixed OAuth redirect URI or an explicit client loopback callback.
 type AuthStepParams struct {
 	Step   string            `json:"step"`
 	Values map[string]string `json:"values,omitempty"`
-	// Optional loopback HTTP callback URL (http://127.0.0.1:<port>/..., http://localhost:<port>/..., or
-	// http://[::1]:<port>/...) for loopback_oauth.
+	// Optional host-provided HTTPS or local loopback fixed OAuth redirect URI, or an explicit loopback HTTP callback for
+	// loopback_oauth.
 	CallbackURL string `json:"callback_url,omitempty"`
 }
 
@@ -2159,15 +2160,15 @@ type AuthField struct {
 
 // AuthPrompt: auth.step's answer, the connectors' Prompt: fields to fill, a device code (url to open, user_code to
 // enter), a QR code (url, scanned with another app), loopback_oauth (url to open in the browser and opaque state
-// checked on callback), or done. For device_code and qr the app asks the same step again (no values) every interval
-// seconds.
+// checked on callback), or done. For device_code, qr and oauth2 the app asks the same step again (no values) every
+// interval seconds.
 type AuthPrompt struct {
 	Step   string      `json:"step,omitempty"`
 	Fields []AuthField `json:"fields,omitempty"`
-	// Absent or empty: fields to fill; device_code; qr; loopback_oauth.
+	// Absent or empty: fields to fill; device_code; qr; loopback_oauth; oauth2.
 	Kind AuthPromptKind `json:"kind,omitempty"`
 	URL  string         `json:"url,omitempty"`
-	// Opaque state for loopback_oauth, echoed on the loopback callback and verified before submitting the authorization
+	// Opaque state for loopback_oauth or oauth2, echoed on the callback and verified before submitting the authorization
 	// code.
 	State     AuthPromptState `json:"state,omitempty"`
 	UserCode  string          `json:"user_code,omitempty"`
@@ -6443,15 +6444,16 @@ const (
 // ConnectorTagKeys are the values of ConnectorTagKey, in order.
 var ConnectorTagKeys = []string{"repo", "chat", "sender", "branch"}
 
-// ConnectorPromptKind: connectorPrompt.kind besides fields to fill in (empty): a code to enter on a web page, or a
-// URL to scan as a QR code. For both the app asks the same step again, without values, every interval seconds.
+// ConnectorPromptKind: connectorPrompt.kind besides fields to fill in (empty): device_code, qr, or oauth2 browser
+// authorization. The app asks the same step again, without values, every interval seconds.
 const (
 	ConnectorPromptKindDeviceCode = "device_code"
 	ConnectorPromptKindQr         = "qr"
+	ConnectorPromptKindOauth2     = "oauth2"
 )
 
 // ConnectorPromptKinds are the values of ConnectorPromptKind, in order.
-var ConnectorPromptKinds = []string{"device_code", "qr"}
+var ConnectorPromptKinds = []string{"device_code", "qr", "oauth2"}
 
 // ConnectorPostStatus: what connector.posts.put says of each post: first time in the archive, its comment count
 // moved, or refused (no id, or another connector's). An empty string is a post seen unchanged.
@@ -7205,8 +7207,11 @@ type ConnectorInboxThing struct {
 	// display name is not one. Optional: an older hub ignores it.
 	Mentioned bool `json:"mentioned,omitempty"`
 	// The thread as text, for triage, drafting and the AI twin.
-	Context string    `json:"context,omitempty"`
-	At      time.Time `json:"at,omitzero"`
+	Context         string                   `json:"context,omitempty"`
+	ContentCoverage ConnectorContentCoverage `json:"content_coverage,omitempty"`
+	// Short machine code explaining partial or opaque content extraction.
+	ContentCoverageReason string    `json:"content_coverage_reason,omitempty"`
+	At                    time.Time `json:"at,omitzero"`
 	// Marks the newest move: a different last adds to the open item.
 	Last string `json:"last,omitempty"`
 	// The previous connector program's cursor for this activity. An open item still holding it can take last without
@@ -7254,6 +7259,29 @@ type ConnectorInboxThing struct {
 	OwnerPromise         *ConnectorOwnerPromise  `json:"owner_promise,omitempty"`
 	OwnerResponse        *ConnectorOwnerResponse `json:"owner_response,omitempty"`
 	Channel              *ConnectorThingChannel  `json:"channel,omitempty"`
+}
+
+// ConnectorContentCoverage: worst extracted visibility across the item's new activity batch (opaque > partial >
+// full).
+// A value this side does not know keeps its raw string and is not Valid.
+type ConnectorContentCoverage string
+
+const (
+	ConnectorContentCoverageFull    ConnectorContentCoverage = "full"
+	ConnectorContentCoveragePartial ConnectorContentCoverage = "partial"
+	ConnectorContentCoverageOpaque  ConnectorContentCoverage = "opaque"
+)
+
+// ConnectorContentCoverages are the values of ConnectorContentCoverage, in order.
+var ConnectorContentCoverages = []ConnectorContentCoverage{ConnectorContentCoverageFull, ConnectorContentCoveragePartial, ConnectorContentCoverageOpaque}
+
+// Valid reports whether v is one of ConnectorContentCoverages.
+func (v ConnectorContentCoverage) Valid() bool {
+	switch v {
+	case ConnectorContentCoverageFull, ConnectorContentCoveragePartial, ConnectorContentCoverageOpaque:
+		return true
+	}
+	return false
 }
 
 // ConnectorCommitOID: an observed Git commit object ID (SHA), not an entity identifier; empty means unknown.
@@ -7993,9 +8021,11 @@ type ConnectorSnapshotMeeting struct {
 
 // ConnectorLoginParams: login.step: step empty starts over; values are the fields of the step before.
 type ConnectorLoginParams struct {
-	Contribution string            `json:"contribution"`
-	Step         string            `json:"step,omitempty"`
-	Values       map[string]string `json:"values,omitempty"`
+	Contribution string `json:"contribution"`
+	// Host-provided fixed OAuth redirect URI; absent on older hosts.
+	CallbackURL string            `json:"callback_url,omitempty"`
+	Step        string            `json:"step,omitempty"`
+	Values      map[string]string `json:"values,omitempty"`
 }
 
 // ConnectorPrompt: where a sign-in stands: the next step to fill in, a code or QR code to wait on, or done. error is
@@ -8003,11 +8033,15 @@ type ConnectorLoginParams struct {
 type ConnectorPrompt struct {
 	Step   string           `json:"step,omitempty"`
 	Fields []ConnectorField `json:"fields,omitempty"`
-	// ConnectorPromptKind, or empty for fields.
-	Kind     string `json:"kind,omitempty"`
-	URL      string `json:"url,omitempty"`
-	UserCode string `json:"user_code,omitempty"`
-	// Seconds between asks of a device_code or qr step.
+	// ConnectorPromptKind, or empty for fields. oauth2 opens url in a browser and polls this step; link carries the
+	// fixed redirect URI.
+	Kind string `json:"kind,omitempty"`
+	// Opaque OAuth state generated by the connector.
+	State     string    `json:"state,omitempty"`
+	ExpiresAt time.Time `json:"expires_at,omitzero"`
+	URL       string    `json:"url,omitempty"`
+	UserCode  string    `json:"user_code,omitempty"`
+	// Seconds between asks of a device_code, qr or oauth2 step.
 	Interval int              `json:"interval,omitempty"`
 	Qr       *ConnectorQRCode `json:"qr,omitempty"`
 	// An absolute URL where this step's action is completed; empty means no link.

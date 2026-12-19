@@ -335,7 +335,6 @@ internal/assistant/tododir legacy
 internal/assistant/todohandoff legacy
 internal/assistant/todolist legacy
 internal/assistant/todopush legacy
-internal/assistant/todoradar refactor-split assistant
 internal/assistant/tonecard legacy
 internal/assistant/tonecards legacy
 internal/assistant/tonecardstore legacy
@@ -379,6 +378,7 @@ internal/builtinext legacy
 internal/bus legacy
 internal/buswire legacy
 internal/cachewarm legacy
+internal/captureswire core-capability domain-neutral quick-capture persistence contract (strong ids/enums, Reader/Writer/Store) split from internal/assistant/captures so the capture component can stop importing internal/db ahead of the Phase-A module move in tracking issue #35361 (preceding store-interface split PR-C1 #35372)
 internal/carrier legacy
 internal/changelogwire legacy
 internal/channel legacy
@@ -416,6 +416,7 @@ internal/execpoolhost legacy
 internal/exportfile legacy
 internal/extension legacy
 internal/extmgr legacy
+internal/extsignal refactor-split node-local external heavy-task and host-memory file parsing moved out of internal/assistant/loadadmit
 internal/extwire legacy
 internal/filemime legacy
 internal/githubwire legacy
@@ -485,7 +486,6 @@ internal/node/assistantrecovery refactor-split extracted node-free recovery erro
 internal/node/bgmatch legacy
 internal/node/bridgehub refactor-split AdapterKey-indexed driver bridge registry, typed State accessor and missing-entry error converging the per-driver bridge fields and node.go injection that lived in the node root runtimehost.go
 internal/node/checkpointrewind legacy
-internal/node/claudediscovery legacy
 internal/node/claudemodelpick legacy
 internal/node/clipshare legacy
 internal/node/codexapptest legacy
@@ -507,6 +507,7 @@ internal/node/larkgateport legacy
 internal/node/launchhook legacy
 internal/node/localext refactor-split coarse Node local-extension domain (#33387 W8-1b) absorbing the former node/mcpcatalog MCP discovery catalog and node/memoryselect guest memory selector, plus the node root skill/memory/MCP/plugin pure cores
 internal/node/machinesexec legacy
+internal/node/mcpcatalog refactor-split extracted the zero-Persona-MCP startup predicate and bounded idle-rebuild state from the node root and consolidated the former claudediscovery package so the direct-child count does not grow (#35329)
 internal/node/modelrunreg refactor-split extracted the stateless claude/codex/agy ModelInvoker adapters and registry assembly from the node root modelrun dispatch
 internal/node/netdiag refactor-split coarse network and machine-diagnostics domain (#33387 W8-1c) absorbing the former node/machdiag diagnosis/cleanup catalog and node/tailcatnode tailcat reader, plus the node root port/proxy/expose/tunnel/health/doctor pure cores
 internal/node/nodekit legacy

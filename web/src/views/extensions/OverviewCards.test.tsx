@@ -204,10 +204,106 @@ describe("Overview's cards", () => {
     expect(hub.mounts).toEqual([]);
   });
 
-  it("no card: the button is there all the same, for Overview's own sections (#10905)", () => {
+  it("labels the single Arrange button and guides a first visit without extension cards (#33069)", () => {
     hub.cards = [];
-    act(() => root.render(<OverviewArrangeButton on={false} onClick={() => {}} />));
-    expect(byLabel(t("home.arrange"))).not.toBeNull();
+    const visit = (on: boolean): void => root.render(
+      <>
+        <OverviewArrangeButton on={on} onClick={() => visit(!on)} />
+        <OverviewBody editing={on} onDone={() => visit(false)} sections={sections()} />
+      </>,
+    );
+    act(() => visit(false));
+    const button = byLabel(t("home.arrange")) as HTMLButtonElement;
+    expect(button.labels?.[0].textContent).toBe(t("home.arrange_label") + t("home.arrange_guide"));
+    expect(document.activeElement).not.toBe(button);
+    button.focus();
+    press(button.labels?.[0]);
+    expect(button.getAttribute("aria-pressed")).toBe("true");
+    const editor = host.querySelector("[data-overview-arrange]")!;
+    expect(document.activeElement).toBe(editor.querySelector("h2"));
+    expect(editor.querySelector("h2")?.textContent).toBe(t("home.arrange"));
+    expect(editor.textContent).toContain(t("extensions-overviewarrange.sections_hint"));
+    expect(editor.textContent).not.toContain(t("extensions-overviewarrange.hint"));
+    expect(editor.querySelector('[role="status"]')?.textContent).toBe(t("extensions-overviewarrange.selected", { selected: SECTIONS.length, total: SECTIONS.length }));
+    press(byText(t("extensions-overviewarrange.done")));
+    expect(document.activeElement).toBe(button);
+    expect(button.getAttribute("aria-pressed")).toBe("false");
+    expect(saved).toEqual([]);
+  });
+
+  it("offers guidance on demand, describes the switches and always reopens folded without saving", () => {
+    hub.cards = [];
+    draw(true);
+    const guide = () => byText(t("extensions-overviewarrange.start"))!;
+    const toggle = () => byLabel(t("extensions-overviewarrange.show", { name: TITLES.knowledge }))!;
+    expect(guide().getAttribute("aria-expanded")).toBe("false");
+    expect(host.textContent).not.toContain(t("extensions-overviewarrange.ask_example"));
+    expect(toggle().hasAttribute("aria-describedby")).toBe(false);
+    guide().focus();
+    press(guide());
+    expect(document.activeElement).toBe(guide());
+    expect(guide().getAttribute("aria-expanded")).toBe("true");
+    const help = document.getElementById(guide().getAttribute("aria-controls")!)!;
+    expect(help.textContent).toContain(t("extensions-overviewarrange.ask_example"));
+    expect(help.textContent).toContain(t("overview-morning.follow"));
+    expect(help.textContent).toContain(t("settings.start_page"));
+    expect(help.textContent).not.toContain(t("extensions-overviewarrange.optional_cards"));
+    expect(document.getElementById(toggle().getAttribute("aria-describedby")!)?.textContent).toBe(t("extensions-overviewarrange.notes"));
+    press(guide());
+    expect(toggle().hasAttribute("aria-describedby")).toBe(false);
+    press(guide());
+    press(byText(t("extensions-overviewarrange.done")));
+    draw(true);
+    expect(guide().getAttribute("aria-expanded")).toBe("false");
+    expect(toggle().hasAttribute("aria-describedby")).toBe(false);
+    expect(saved).toEqual([]);
+  });
+
+  it("previews only selected names in order and preserves widths, hidden cards and unavailable entries", () => {
+    const future = { section: "later_section", hidden: true };
+    const missing = { extension: "other", id: "unavailable", span: "full" as const };
+    const wide = { ...savedCards[0], span: "full" as const };
+    const hidden = { ...savedCards[1], hidden: true };
+    arrange([wide, future, hidden, missing, savedCards[2]]);
+    draw(true);
+    const mounted = [...hub.mounts];
+    press(byText(t("extensions-overviewarrange.start")));
+    expect(host.textContent).toContain(t("extensions-overviewarrange.optional_cards"));
+    const preview = () => host.querySelector('[data-overview-arrange] [aria-live="polite"]')?.textContent;
+    expect(preview()).toBe([...SECTIONS.map((key) => TITLES[key]), "Usage today", "Needs me"].join(" → "));
+    expect(saved).toEqual([]);
+    press(byLabel(t("extensions-overviewarrange.earlier", { name: TITLES.knowledge })));
+    press(byLabel(t("extensions-overviewarrange.show", { name: TITLES.computers })));
+    expect(preview()).toBe([TITLES.knowledge, TITLES.tokens, TITLES.persona, "Usage today", "Needs me"].join(" → "));
+    expect(saved).toHaveLength(2);
+    expect(saved.at(-1)).toEqual(expect.arrayContaining([wide, hidden, future, missing]));
+    expect(hub.mounts).toEqual(mounted);
+    press(byText(t("extensions-overviewarrange.reset")));
+    expect(preview()).toContain("Quota left");
+    press(byText(t("extensions-overviewarrange.undo")));
+    expect(preview()).not.toContain("Quota left");
+    expect(saved.at(-1)).toEqual(saved[1]);
+  });
+
+  it("guides an empty selection without loading hidden cards or moving focus when a switch changes", () => {
+    arrange([...savedCards.map((card) => ({ ...card, hidden: true })), ...SECTIONS.map((section) => ({ section, hidden: true }))]);
+    draw(true);
+    const editor = host.querySelector("[data-overview-arrange]")!;
+    const status = editor.querySelector('[role="status"]')!;
+    expect(editor.textContent).toContain(t("extensions-overviewarrange.hint"));
+    expect(status.textContent).toBe(t("extensions-overviewarrange.none"));
+    press(byText(t("extensions-overviewarrange.start")));
+    expect(editor.textContent).toContain(t("extensions-overviewarrange.empty_order"));
+    expect(saved).toEqual([]);
+    const toggle = byLabel(t("extensions-overviewarrange.show", { name: TITLES.knowledge }))!;
+    toggle.focus();
+    press(toggle);
+    expect(document.activeElement).toBe(toggle);
+    expect(status.textContent).toBe(t("extensions-overviewarrange.selected", { selected: 1, total: SECTIONS.length + CARDS.length }));
+    press(toggle);
+    expect(status.textContent).toBe(t("extensions-overviewarrange.none"));
+    expect(hub.mounts).toEqual([]);
+    expect(saved).toHaveLength(2);
   });
 });
 

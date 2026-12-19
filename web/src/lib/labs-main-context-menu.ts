@@ -1,20 +1,25 @@
 // Adapt the selected Assistant's main_context_menu Labs setting to the Labs form (#30048).
 import { t } from "../i18n";
 import { api, ApiError } from "./api";
+import { channelChoice } from "./labs-catalog";
 import { MANAGER_HEADER, sameManager, shownManager } from "./manager-choice";
+import type { FeatureDecision } from "./types";
 import { onHubEvent, patchAssistant } from "./store";
 import { checkUpdate, CONFIGURATION_VERSION, ConfigurationError, type ConfigurationDocument, type ConfigurationSource } from "./configuration/contract";
 
 const field = "main_context_menu";
-type Settings = { manager?: string; main_context_menu?: boolean | null };
+type Settings = { manager?: string; main_context_menu?: boolean | null; features?: FeatureDecision[] };
+// With no choice saved and the feature channel turning the menu on, the revision says so (lib/ui-lab-source.ts).
+const CHANNEL_ON = "+channel";
 
 function document(manager: string, state: Settings, saved = false): ConfigurationDocument {
   if (state.manager !== manager) throw new ConfigurationError("configuration_unavailable");
   const supported = state.main_context_menu !== undefined;
+  const channel = state.main_context_menu === null && channelChoice(state, field) === true;
   return {
     schema_version: CONFIGURATION_VERSION,
     id: "assistant-main-context-menu",
-    revision: String(state.main_context_menu),
+    revision: String(state.main_context_menu) + (channel ? CHANNEL_ON : ""),
     title: t("settings-labs.work_area"),
     groups: [{
       id: "main-context-menu",
@@ -33,7 +38,7 @@ function document(manager: string, state: Settings, saved = false): Configuratio
         ],
       }],
     }],
-    values: { [field]: state.main_context_menu === true },
+    values: { [field]: state.main_context_menu === true || channel },
     ...(saved && { notices: { [field]: { kind: "info", message: t("settings-labs.main_context_menu_saved") } } }),
   };
 }
@@ -47,8 +52,11 @@ export function mainContextMenuLabsSource(manager: string): ConfigurationSource 
     }),
     read: async (signal) => document(manager, await api<Settings>("/assistant", { headers, signal })),
     update: async (update, signal) => {
-      const expected = update.revision === "null" ? null : update.revision === "true";
-      const refused = checkUpdate(document(manager, { manager, main_context_menu: expected }), update);
+      const channel = update.revision.endsWith(CHANNEL_ON);
+      const stored = channel ? update.revision.slice(0, -CHANNEL_ON.length) : update.revision;
+      const expected = stored === "null" ? null : stored === "true";
+      const features = channel ? [{ id: field, stage: "beta" as const, effective: true, source: "channel" as const }] : undefined;
+      const refused = checkUpdate(document(manager, { manager, main_context_menu: expected, features }), update);
       if (refused) throw refused;
       const value = update.reset?.includes(field) ? null : update.changes?.[field];
       try {

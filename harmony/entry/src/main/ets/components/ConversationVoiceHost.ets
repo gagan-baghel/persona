@@ -152,7 +152,8 @@ export class ConversationVoiceCoordinator {
       },
       onSwitchKeyboard: (): void => {
         onRequestInputFocus();
-      }
+      },
+      prepareHubDictation: () => model.prepareHubDictationSocketFactory()
     };
   }
 
@@ -390,7 +391,8 @@ export struct ConversationTalkCapsuleStrip {
       onSwitchKeyboard: () => {
         this.coordinator.talkMode = false;
         this.onRequestInputFocus();
-      }
+      },
+      prepareHubDictation: () => this.model.prepareHubDictationSocketFactory()
     })
   }
 }
@@ -499,6 +501,7 @@ export struct ConversationDictationButton {
       onListeningIn: (locale: string) => this.model.rememberDictationLocale(locale),
       allowed: (owner: string) => owner === this.coordinator.dictationOwner(this.model) && this.canSendCurrent() && this.isComposerAvailable(),
       keyboard: () => this.onRequestInputFocus(),
+      prepareHubDictation: () => this.model.prepareHubDictationSocketFactory(),
       insert: (text: string, owner: string): boolean => {
         const admitted = this.canSendCurrent() && this.isComposerAvailable() && !this.sending;
         return this.coordinator.insertDictationText(this.model, owner, text, admitted);

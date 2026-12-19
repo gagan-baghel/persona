@@ -385,7 +385,7 @@ func (s *Service) recheckQueuedDigestAtDetailed(ctx context.Context, to string, 
 		}
 		if g.Kind == sigCoveredByDone {
 			// The look-back is valid as long as the covering task is terminal; the digest entry revalidates exact state.
-			if g.CoveredByDone != nil {
+			if g.CoveredByDone != nil && g.CoveredByDone.HealthReason == "" {
 				if target, ok := s.todoNow(g.CoveredByDone.TargetID); ok {
 					if !(target.DoneAt != nil || target.Cancelled() || target.StartError != "") {
 						continue

@@ -1348,12 +1348,6 @@ func repoMachine(f *fakeHub, offline *bool) {
 
 var planIDPattern = regexp.MustCompile(`plan_[0-9a-f]+`)
 
-func fakeStarts(f *fakeHub) int {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return len(f.starts)
-}
-
 func trustFixture(t *testing.T) (*Service, *fakeHub) {
 	t.Helper()
 	f := newFakeHub().withMachine()

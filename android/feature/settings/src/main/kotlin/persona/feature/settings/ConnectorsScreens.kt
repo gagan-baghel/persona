@@ -737,7 +737,17 @@ internal fun ConnectorSignInStep(
                 SignInWaiting(stringResource(R.string.settings_src_connector_waiting_confirm))
                 JButton(stringResource(R.string.settings_src_cancel), onCancel, Modifier.fillMaxWidth(), kind = JButtonKind.Secondary)
             }
-            view == StepView.LoopbackOAuth -> {
+            view == StepView.LoopbackOAuth || view == StepView.OAuth2 -> {
+                if (view == StepView.OAuth2) {
+                    if (rows.isNotEmpty()) {
+                        JQrCode(rows, Modifier.align(Alignment.CenterHorizontally), label = stringResource(R.string.settings_src_connector_qr_label, name))
+                    }
+                    prompt.link?.let { callback ->
+                        Text(stringResource(R.string.settings_oauth_redirect_uri), style = PersonaTheme.type.callout, color = PersonaTheme.palette.ink2)
+                        JSelectableText(callback, PersonaTheme.type.codeSmall, PersonaTheme.palette.ink)
+                        JButton(stringResource(R.string.settings_src_signin_copy_link), { copy(callback, null) }, kind = JButtonKind.Secondary)
+                    }
+                }
                 SignInWaiting(stringResource(R.string.settings_ext_auth_waiting_browser))
                 Row(horizontalArrangement = Arrangement.spacedBy(Tokens.Space.s)) {
                     prompt.url?.takeIf { StepView.isWebLink(it) }?.let { url ->

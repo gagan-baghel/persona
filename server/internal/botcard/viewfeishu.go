@@ -53,11 +53,21 @@ const (
 // them with the same card/fallback path as prose parts, and the last part carries the answer foot.
 // Fences that are incomplete, beyond the shared three-block cap, invalid, or have no faithfully
 // native component are skipped (PersonaCards already wrote their fallback into the prose). scope
-// signs the reply buttons for one exact owner-DM conversation; nil emits no pvact buttons.
-func PersonaViewParts(md string, lang i18n.Lang, scope *PVactScope) []AnswerPart {
+// signs the reply buttons for one exact owner-DM conversation; nil emits no pvact buttons. A non-nil
+// uploader renders diagrams as PNG images through this request's ctx; render/upload errors fail open.
+func PersonaViewParts(ctx context.Context, md string, lang i18n.Lang, scope *PVactScope, up DiagramImageUploader) []AnswerPart {
+	return personaViewParts(ctx, md, lang, scope, up, PersonaViewPartsMax)
+}
+
+// personaViewParts stops at max parts so a caller with fewer free card slots never
+// rasterizes and uploads a diagram it is about to discard.
+func personaViewParts(ctx context.Context, md string, lang i18n.Lang, scope *PVactScope, up DiagramImageUploader, max int) []AnswerPart {
 	blocks := wire.AssistantViewBlocks(md)
-	parts := make([]AnswerPart, 0, min(PersonaViewPartsMax, len(blocks)))
+	parts := make([]AnswerPart, 0, min(max, len(blocks)))
 	for _, blk := range blocks {
+		if len(parts) >= max {
+			break
+		}
 		if blk.Language != "persona-view" {
 			continue // legacy persona-card keeps its sparkline/table text rendering
 		}
@@ -65,7 +75,7 @@ func PersonaViewParts(md string, lang i18n.Lang, scope *PVactScope) []AnswerPart
 		if err != nil {
 			continue
 		}
-		els := ViewFeishuElementsLang(v, lang, scope)
+		els := viewFeishuElementsLangWithDiagramUploader(ctx, v, lang, up, scope)
 		if len(els) == 0 {
 			continue
 		}
@@ -87,19 +97,15 @@ func PersonaViewParts(md string, lang i18n.Lang, scope *PVactScope) []AnswerPart
 // AppendCompanionParts appends native persona-view parts to a rendered answer while keeping the
 // total number of parts within maxTotal: the prose keeps its full budget and companions fill only
 // the slots the prose did not use, so a long prose answer is never clipped to make room.
-func AppendCompanionParts(a Answer, md string, maxTotal int, lang i18n.Lang, scope *PVactScope) Answer {
+func AppendCompanionParts(ctx context.Context, a Answer, md string, maxTotal int, lang i18n.Lang, scope *PVactScope, up DiagramImageUploader) Answer {
 	if maxTotal <= 0 {
 		return a
 	}
-	visuals := PersonaViewParts(md, lang, scope)
 	room := maxTotal - len(a.Parts)
 	if room <= 0 {
-		return a
+		return a // prose already filled every slot: no render, no upload
 	}
-	if len(visuals) > room {
-		visuals = visuals[:room]
-	}
-	a.Parts = append(a.Parts, visuals...)
+	a.Parts = append(a.Parts, personaViewParts(ctx, md, lang, scope, up, min(room, PersonaViewPartsMax))...)
 	return a
 }
 
@@ -152,21 +158,33 @@ func ViewFeishuElementsLang(v *wire.View, lang i18n.Lang, scope *PVactScope) []a
 
 // ViewFeishuElementsLangWithDiagramUploader compiles like ViewFeishuElementsLang
 // but rasterizes each static diagram and uploads the PNG through up, emitting a
-// Feishu img element. This is the request-scoped wiring point for the future
-// persona-view Feishu send path: botport.Bot (and feishubot.Client) satisfy
+// Feishu img element. botport.Bot (and feishubot.Client) satisfy
 // DiagramImageUploader. A render/upload failure omits just that diagram
-// fail-open. A nil uploader falls back to the hook/default behavior.
+// fail-open. A nil uploader falls back to the hook/default behavior; the answer
+// path uses the scoped variant below, which never consults the global hook.
 func ViewFeishuElementsLangWithDiagramUploader(ctx context.Context, v *wire.View, lang i18n.Lang, up DiagramImageUploader) []any {
 	if up == nil {
 		return ViewFeishuElementsLang(v, lang, nil)
 	}
+	return viewFeishuElementsLangWithDiagramUploader(ctx, v, lang, up, nil)
+}
+
+// viewFeishuElementsLangWithDiagramUploader keeps the owner-DM action scope while
+// adding the request-scoped diagram resolver to the shared compiler loop. A nil
+// uploader (/read, group, topic, push, digest) resolves every diagram to nothing
+// rather than to the package-global hook, so those answers cannot touch global
+// state even if another caller registers one.
+func viewFeishuElementsLangWithDiagramUploader(ctx context.Context, v *wire.View, lang i18n.Lang, up DiagramImageUploader, scope *PVactScope) []any {
 	return viewFeishuElementsLang(v, lang, func(e *wire.Component) []any {
+		if up == nil {
+			return nil
+		}
 		el, err := DiagramImageElement(ctx, e, up)
 		if err != nil || el == nil {
 			return nil
 		}
 		return []any{el}
-	}, nil)
+	}, scope)
 }
 
 // viewFeishuElementsLang is the shared compiler loop. resolveDiagram, when
@@ -179,36 +197,38 @@ func viewFeishuElementsLang(v *wire.View, lang i18n.Lang, resolveDiagram func(*w
 	b := &feishuBudget{}
 	var out []any
 	for _, sec := range v.Sections {
+		if b.full() {
+			break // nothing more can be accepted: do not render/upload the rest
+		}
 		if !staticVisible(sec.Visible) {
 			continue // hidden or expression-bound: not statically renderable
-		}
-		// Compile children first so a section whose items are all unsupported gets no title.
-		var secEls []any
-		for i := range sec.Items {
-			if !componentStatic(&sec.Items[i]) {
-				continue
-			}
-			secEls = append(secEls, viewItemElementsLangWith(&sec.Items[i], lang, resolveDiagram)...)
-		}
-		if len(secEls) == 0 {
-			continue
 		}
 		var titleEl any
 		if title := strings.TrimSpace(sec.Title); title != "" {
 			titleEl = map[string]any{"tag": "markdown", "content": "**" + CardMarkdown(clipRunes(title, answerMaxTitle)) + "**"}
 		}
-		// Fit title + children against a probe copy so a title is never left orphaned when the
-		// budget rejects every child.
+		// Fit the title first against a probe copy so a title is never left orphaned when
+		// the budget rejects every child. Children are then compiled and fitted in one
+		// pass: a full probe stops the loop, so items that could never be accepted are
+		// not rendered or uploaded either.
 		probe := *b
 		titleOK := titleEl != nil && probe.fit(titleEl)
 		if titleOK {
 			probe.add(titleEl)
 		}
 		var accepted []any
-		for _, el := range secEls {
-			if probe.fit(el) {
-				probe.add(el)
-				accepted = append(accepted, el)
+		for i := range sec.Items {
+			if probe.full() {
+				break
+			}
+			if !componentStatic(&sec.Items[i]) {
+				continue
+			}
+			for _, el := range viewItemElementsLangWith(&sec.Items[i], lang, resolveDiagram) {
+				if probe.fit(el) {
+					probe.add(el)
+					accepted = append(accepted, el)
+				}
 			}
 		}
 		if len(accepted) == 0 {
@@ -258,6 +278,15 @@ func (b *feishuBudget) fit(el any) bool {
 	c := CountComponents([]any{el})
 	n := elementBytes(el)
 	return b.comps+c <= viewFeishuMaxComponents && b.bytes+n <= viewFeishuMaxBytes
+}
+
+// full reports that the committed budget leaves no room for another element, so
+// the compiler can stop instead of rendering and uploading diagrams it would drop.
+// The table cap is deliberately not part of this: non-table elements still fit
+// when every table slot is used, so counting tables here would drop valid prose,
+// KPI, chart and image sections.
+func (b *feishuBudget) full() bool {
+	return b.comps >= viewFeishuMaxComponents || b.bytes >= viewFeishuMaxBytes
 }
 
 func (b *feishuBudget) add(el any) {

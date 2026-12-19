@@ -211,9 +211,9 @@ func (n *Node) sessionListIn(ctx context.Context, refreshAgents bool, pass *code
 		pane := host.ParsePane(a.PaneID)
 		viaBotmux := pane.Kind == host.Botmux
 		if viaBotmux {
-			if h, ok := n.hosts.Get(host.Botmux).(*botmuxHost); ok {
-				s.SetBotmuxExternalTrigger(h.externalTriggerNotice())
-				h.refreshCapsAsync(pane.ID)
+			if h := n.botmuxHost(); h != nil {
+				s.SetBotmuxExternalTrigger(h.ExternalTriggerNotice())
+				h.RefreshCapsAsync(pane.ID)
 			}
 		}
 		switch {

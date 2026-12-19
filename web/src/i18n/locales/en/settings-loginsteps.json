@@ -9,5 +9,8 @@
   "copy_failed": "Couldn't copy",
   "waiting_confirm": "Waiting for you to confirm in {app}…",
   "unsupported": "This page can't show this step. Reload to get the latest web app, then click Start over.",
-  "restart": "Start over"
+  "restart": "Start over",
+  "redirect_uri": "Redirect URI",
+  "open_authorization": "Open authorization page",
+  "waiting_authorization": "Waiting for authorization…"
 }

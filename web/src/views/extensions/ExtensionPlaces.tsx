@@ -28,15 +28,22 @@ const OwnerScope = ({ extension, children }: { extension: string; children: Reac
   <ExtensionOwnerScope owner={extension}>{children}</ExtensionOwnerScope>
 );
 
-/** Overview's button that starts and ends arranging it (#9745, #10905), beside New agent: there is always something to
- *  arrange, Overview's own sections if no card. */
+/** Keep the Arrange label visible even without extension cards: Overview's own sections can be arranged. */
 export function OverviewArrangeButton({ on, onClick }: { on: boolean; onClick: () => void }) {
-  return <IconButton icon="grid" label={t("home.arrange")} pressed={on} onClick={onClick} />;
+  return (
+    <label className="inline-flex min-h-11 shrink-0 cursor-pointer items-center rounded-control bg-field pr-2.5 text-label font-medium text-ink hover:bg-hover">
+      <IconButton icon="grid" label={t("home.arrange")} title={null} pressed={on} onClick={onClick} />
+      <span className="flex flex-col">
+        {t("home.arrange_label")}
+        <span className="text-submeta font-normal text-ink-2">{t("home.arrange_guide")}</span>
+      </span>
+    </label>
+  );
 }
 
 /** While Overview is arranged: the heading over it (`onDone`), or a section's bar (`section`), from the editor's chunk.
  *  `items`: Overview's cards and sections as arranged. */
-export function OverviewArranging(props: { items: readonly ArrangedItem<UIPlace>[]; section?: SectionId; onDone?: () => void }) {
+export function OverviewArranging(props: { items: readonly ArrangedItem<UIPlace>[]; section?: SectionId; guided: boolean; toggleExpanded?: () => void; onDone?: () => void }) {
   return (
     <Suspense fallback={null}>
       <OverviewArrange {...props} />

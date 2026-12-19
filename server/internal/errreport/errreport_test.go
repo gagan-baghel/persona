@@ -92,6 +92,20 @@ func TestScrubText(t *testing.T) {
 	}
 }
 
+// A one-time code named before it never leaves: a setup, pairing, join or invite code.
+func TestScrubOneTimeCodes(t *testing.T) {
+	sc := NewScrubber()
+	for in, want := range map[string]string{
+		"admin: setup code AB12-CD34 (10 minutes)": "admin: setup code <redacted> (10 minutes)",
+		"pairing code: 7QX4-9KMP sent":             "pairing code: <redacted> sent",
+		"a new setup code was printed":             "a new setup code was printed",
+	} {
+		if got := sc.Text(in); got != want {
+			t.Errorf("Text(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
 func TestScrubMessageEscapedQuotes(t *testing.T) {
 	s := NewScrubber()
 	cases := []struct {
@@ -278,6 +292,30 @@ func TestNormalize(t *testing.T) {
 		{ID: "x", Source: "web", Kind: "oops"}, {ID: "x", Source: "web", Kind: "log", Level: "info"}, {ID: "a b", Source: "web", Kind: "log"}} {
 		if Normalize(&bad, now) == nil {
 			t.Errorf("taken: %+v", bad)
+		}
+	}
+}
+
+// Two times of one problem share a fingerprint though their request ids, durations or call routes differ; two
+// problems do not.
+func TestFingerprintFoldsIDsDurationsAndRoutes(t *testing.T) {
+	fp := func(m string) string { return Fingerprint(&wire.ErrorReport{Source: "hub", Kind: "log", Message: m}) }
+	for _, same := range [][2]string{
+		{"[17387d82] GET /api/v1/messaging/x/conversations -> 502 (12ms)", "[c1337358] GET /api/v1/messaging/x/conversations -> 502 (1ms)"},
+		{"rpc call method=launchers.models result=deadline took=3s via=local", "rpc call method=launchers.models result=deadline took=3.001s via=ssh"},
+		{"kb: archive lane: 1m32s, 4 model call(s), 2 failed", "kb: archive lane: 23s, 1 model call(s), 1 failed"},
+		{"upstream slow: 1h2m3.5s", "upstream slow: 450ms"},
+	} {
+		if fp(same[0]) != fp(same[1]) {
+			t.Errorf("one problem, two fingerprints:\n%q\n%q", same[0], same[1])
+		}
+	}
+	for _, apart := range [][2]string{
+		{"[17387d82] GET /api/v1/channels -> 502 (12ms)", "[17387d82] GET /api/v1/todos -> 502 (12ms)"},
+		{"rpc call method=launchers.models result=deadline took=3s via=local", "rpc call method=launchers.models result=error took=3s via=local"},
+	} {
+		if fp(apart[0]) == fp(apart[1]) {
+			t.Errorf("two problems, one fingerprint:\n%q\n%q", apart[0], apart[1])
 		}
 	}
 }
@@ -493,6 +531,13 @@ func TestIsErrorLineLevelsAndCounts(t *testing.T) {
 		{"logfmt error", `time=2026-12-18T19:15:10Z level=error msg="sync stopped"`, true},
 		{"logfmt info", `time=2026-12-18T19:15:10Z level=info msg="sync failed once, retried"`, false},
 		{"no level word", "2026/12/18 19:15:10 INFORMATION failed to load", true},
+		// an extension program's own level word, and the hub's totals at INFO
+		{"extension warning", "assistant: 2026/12/19 01:56:04 plugin chat-bridge: warn session refresh failed account=primary kind=unauthorized", false},
+		{"extension info", "assistant: 2026/12/19 01:56:04 plugin some-ext: info fetch failed once, retried", false},
+		{"extension error", "assistant: 2026/12/19 01:56:04 plugin some-ext: error session refresh failed", true},
+		{"host note on an extension", "assistant: 2026/12/19 01:56:04 plugin some-ext: exited with status 1, failed to start", true},
+		{"traffic totals", "[slot a] 2026/12/19 03:52:33 INFO traffic minute=2026-12-19T03:52:00Z platform=ios event=websocket_close action=error status=0 count=1", false},
+		{"bus totals", "[slot a] 2026/12/19 03:52:33 INFO bus traffic minute=2026-12-19T03:52:00Z manager=\"m\" direction=in method=\"x:error\" count=1", false},
 		// the hub slot's requests, by their status
 		{"slot 4xx", `[slot b] 2026/12/18 19:13:36 [bc110a64] GET /api/v1/sample -> 404 (4ms) client="web/1" error="not found"`, false},
 		{"slot 5xx", `[slot b] 2026/12/18 19:13:36 [bc110a64] POST /api/v1/sample -> 503 (4ms) code=assistant_offline`, true},

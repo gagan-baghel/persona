@@ -33,6 +33,21 @@ func LoopbackCallback(w http.ResponseWriter, r *http.Request, lang i18n.Lang, di
 		writeLoopbackCallbackHTML(w, http.StatusGone, lang, "hub-extension_auth.loopback_cb_expired_title", "hub-extension_auth.loopback_cb_expired_body")
 		return
 	}
+	finishOAuthCallback(w, r, lang, token, dispatch)
+}
+
+// OAuthCallback receives a fixed-path browser callback; state selects its one-time session.
+func OAuthCallback(w http.ResponseWriter, r *http.Request, lang i18n.Lang, dispatch func(context.Context, extwire.LoopbackAuthCallbackParams) extwire.LoopbackAuthOutcome) {
+	setLoopbackCallbackHeaders(w)
+	state := r.URL.Query().Get("state")
+	if !extwire.ValidLoopbackToken(state) {
+		writeLoopbackCallbackHTML(w, http.StatusGone, lang, "hub-extension_auth.loopback_cb_expired_title", "hub-extension_auth.loopback_cb_expired_body")
+		return
+	}
+	finishOAuthCallback(w, r, lang, state, dispatch)
+}
+
+func finishOAuthCallback(w http.ResponseWriter, r *http.Request, lang i18n.Lang, token string, dispatch func(context.Context, extwire.LoopbackAuthCallbackParams) extwire.LoopbackAuthOutcome) {
 	q := r.URL.Query()
 	code := q.Get("code")
 	state := q.Get("state")

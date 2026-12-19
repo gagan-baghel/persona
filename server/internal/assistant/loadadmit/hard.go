@@ -2,6 +2,7 @@ package loadadmit
 
 import (
 	"fmt"
+	"math"
 
 	"github.com/nwverse/persona/server/internal/assistant/admissionline"
 	"github.com/nwverse/persona/server/internal/assistant/runtimebusy"
@@ -28,26 +29,55 @@ func violation(key string, args i18n.Args) Violation { return Violation{key: key
 // would leave less than one session budget.
 const MemoryReserveKey = "assistant-tasks.admission_memory_reserve"
 
+// HostMemoryKey refuses a start when a fresh optional host/parent memory sample is below its threshold.
+const HostMemoryKey = "assistant-tasks.admission_host_memory"
+
 // MemoryPolicy is the resolved memory floor, workload budget and startup reservation for one decision.
 type MemoryPolicy struct {
-	floor       int64
-	reserved    int64
-	perSession  int64
-	hardReserve bool
+	floor         int64
+	reserved      int64
+	perSession    int64
+	hardReserve   bool
+	hostBlocked   bool
+	hostAvailable int64
+	hostThreshold int64
+	external      ExternalReading
 }
 
 // NewMemoryPolicy resolves the session budget once and keeps the larger of the warm-up ledger and the active-claim
-// estimate so the two accounting views are never added twice.
-func NewMemoryPolicy(floor int64, workload string, override *int64, ledger int64, claims int) MemoryPolicy {
+// estimate so the two accounting views are never added twice. An optional external reading adds the heavy-task ramp
+// reservation and may freeze admission on a fresh low host-memory sample.
+func NewMemoryPolicy(floor int64, workload string, override *int64, ledger int64, claims int,
+	readings ...ExternalReading) MemoryPolicy {
 	perSession := SessionBudget(workload, override)
-	return MemoryPolicy{floor: floor, perSession: perSession, hardReserve: override != nil && *override > 0,
-		reserved: ReservedMemory(ledger, claims, perSession)}
+	var reading ExternalReading
+	if len(readings) > 0 {
+		reading = readings[0]
+	}
+	heavy := reading.HeavyReservedBytes()
+	return MemoryPolicy{floor: floor, perSession: perSession,
+		hardReserve:   (override != nil && *override > 0) || heavy > 0,
+		reserved:      saturatingAdd(ReservedMemory(ledger, claims, perSession), heavy),
+		hostBlocked:   reading.HostBlocked(),
+		hostAvailable: reading.HostAvailableBytes(), hostThreshold: reading.HostThresholdBytes(),
+		external: reading}
 }
+
+// ExternalReading is the single snapshot policy this decision resolved for the hard and dynamic lines.
+func (p MemoryPolicy) ExternalReading() ExternalReading { return p.external }
 
 // ReservedMemory returns the effective recent-start reservation. Claims cover starts whose warm-up note expired or
 // whose admission used another mode; max avoids counting the same start in both views.
 func ReservedMemory(ledger int64, claims int, perSession int64) int64 {
-	return max(ledger, int64(claims)*max(perSession, 0), 0)
+	reserved := max(ledger, 0)
+	if claims <= 0 || perSession <= 0 {
+		return reserved
+	}
+	claimBytes := int64(claims)
+	if claimBytes > math.MaxInt64/perSession {
+		return math.MaxInt64
+	}
+	return max(reserved, claimBytes*perSession)
 }
 
 // Slots applies the same memory-slot formula as dynamic scoring.
@@ -56,6 +86,13 @@ func (p MemoryPolicy) Slots(available int64) int {
 }
 
 func (p MemoryPolicy) reserveViolation(available int64) *Violation {
+	if p.hostBlocked {
+		v := violation(HostMemoryKey, i18n.Args{
+			"available": admissionline.HumanBytes(p.hostAvailable),
+			"limit":     admissionline.HumanBytes(p.hostThreshold),
+		})
+		return &v
+	}
 	if !p.hardReserve || available < p.floor || p.Slots(available) > 0 {
 		return nil
 	}

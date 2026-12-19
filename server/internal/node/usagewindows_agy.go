@@ -2,11 +2,8 @@ package node
 
 import (
 	"bufio"
-	"bytes"
 	"cmp"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -16,19 +13,17 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 
 	"golang.org/x/sync/errgroup"
 
 	"github.com/nwverse/persona/server/internal/agentexec/agy"
 	"github.com/nwverse/persona/server/internal/agentexec/agy/quota"
 	"github.com/nwverse/persona/server/internal/agentexec/agy/usagedir"
-	"github.com/nwverse/persona/server/internal/lazyre"
+	"github.com/nwverse/persona/server/internal/agentexec/usagequota"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -55,15 +50,12 @@ const (
 )
 
 var (
-	agyNativeHTTPPortRE = lazyre.New(`(?m)random port at (\d+) for HTTP(?:\r?\n|$)`)
-	agyLocalUserStatus  = probeLocalAgyUserStatus
-	agyUsageProbeFunc   = probeAgyWrapperUsage
-	agyUsageCLIProbe    = probeAgyWrapperUsageCLI
-	agyUsageACPProbe    = probeAgyWrapperUsageACP
-	agyWrapperGeminiOf  = readAgyWrapperGemini
-	// agyUsageUnsupportedRE matches how an agy before 1.5.22 refuses the `usage` subcommand.
-	agyUsageUnsupportedRE = lazyre.New(`(?i)unexpected argument|unknown (?:sub)?command|unrecognized (?:sub)?command|no such (?:sub)?command`)
-	agyUsageNow           = time.Now
+	agyLocalUserStatus = probeLocalAgyUserStatus
+	agyUsageProbeFunc  = probeAgyWrapperUsage
+	agyUsageCLIProbe   = probeAgyWrapperUsageCLI
+	agyUsageACPProbe   = probeAgyWrapperUsageACP
+	agyWrapperGeminiOf = readAgyWrapperGemini
+	agyUsageNow        = time.Now
 )
 
 type agyUsageProbe struct {
@@ -285,51 +277,11 @@ func (n *Node) filterAgyProfileUsage(view map[string]proto.UsageNodeAccount) {
 	}
 }
 
-type agyTimedReset struct {
-	minutes int
-	model   string
-	reset   int64
-}
-
 // agyTimedResetSignature canonicalizes the non-empty, non-expired timed windows (exact to the second) of an
 // Antigravity sample. Open/full windows without a ResetsAt timestamp are excluded so two idle full accounts never
 // look like a cross-account collision.
 func agyTimedResetSignature(windows []proto.UsageWindow, now time.Time) (string, bool) {
-	var timed []agyTimedReset
-	for _, w := range windows {
-		if w.ResetsAt == nil || !w.ResetsAt.After(now) {
-			continue
-		}
-		timed = append(timed, agyTimedReset{
-			minutes: w.WindowMinutes,
-			model:   strings.ToLower(strings.TrimSpace(w.Model)),
-			reset:   w.ResetsAt.UTC().Unix(),
-		})
-	}
-	if len(timed) == 0 {
-		return "", false
-	}
-	slices.SortFunc(timed, func(a, b agyTimedReset) int {
-		if c := cmp.Compare(a.minutes, b.minutes); c != 0 {
-			return c
-		}
-		if c := cmp.Compare(a.model, b.model); c != 0 {
-			return c
-		}
-		return cmp.Compare(a.reset, b.reset)
-	})
-	var b strings.Builder
-	for i, t := range timed {
-		if i > 0 {
-			b.WriteByte('\n')
-		}
-		b.WriteString(strconv.Itoa(t.minutes))
-		b.WriteByte('\x00')
-		b.WriteString(t.model)
-		b.WriteByte('\x00')
-		b.WriteString(strconv.FormatInt(t.reset, 10))
-	}
-	return b.String(), true
+	return usagequota.AgyTimedResetSignature(windows, now)
 }
 
 // collidingAgyWrapperTargets finds wrapper launchers participating in a same-host Antigravity timed-reset collision
@@ -341,134 +293,34 @@ func collidingAgyWrapperTargets(
 	failedSources map[string]bool,
 	now time.Time,
 ) []agyUsageLauncher {
-	merged := make(map[string]proto.UsageNodeAccount, len(existing)+len(found))
-	for source, account := range existing {
-		if !isAgyUsageProvider(account.Provider) || now.Sub(account.SampledAt) > usageWindowsMaxAge {
-			continue
-		}
-		merged[source] = account
+	names := make(map[string]string, len(wrappers))
+	for source, l := range wrappers {
+		names[source] = l.name
 	}
-	for source, account := range found {
-		if !isAgyUsageProvider(account.Provider) {
-			continue
-		}
-		merged[source] = account
-	}
-
-	type sigGroup struct {
-		accountKeys map[string]struct{}
-		sources     []string
-		hasFound    bool
-	}
-	groups := make(map[string]*sigGroup)
-	for source, account := range merged {
-		if account.AccountKey == "" {
-			continue
-		}
-		sig, ok := agyTimedResetSignature(account.Windows, now)
-		if !ok {
-			continue
-		}
-		g := groups[sig]
-		if g == nil {
-			g = &sigGroup{accountKeys: make(map[string]struct{})}
-			groups[sig] = g
-		}
-		g.accountKeys[account.AccountKey] = struct{}{}
-		g.sources = append(g.sources, source)
-		if _, inFound := found[source]; inFound {
-			g.hasFound = true
+	colliding := usagequota.CollidingAgyWrapperTargets(existing, found, names, failedSources, now)
+	out := make([]agyUsageLauncher, 0, len(colliding))
+	for _, source := range colliding {
+		if l, ok := wrappers[source]; ok {
+			out = append(out, l)
 		}
 	}
-
-	var out []agyUsageLauncher
-	seen := make(map[string]bool)
-	for _, g := range groups {
-		if len(g.accountKeys) < 2 || !g.hasFound {
-			continue
-		}
-		for _, source := range g.sources {
-			if seen[source] || failedSources[source] {
-				continue
-			}
-			target, ok := wrappers[source]
-			if !ok {
-				continue
-			}
-			seen[source] = true
-			out = append(out, target)
-		}
-	}
-	slices.SortFunc(out, func(a, b agyUsageLauncher) int { return cmp.Compare(a.name, b.name) })
 	return out
 }
 
 func isAgyUsageProvider(provider string) bool {
-	return strings.EqualFold(provider, agyAgent) || strings.EqualFold(provider, "antigravity")
+	return usagequota.IsAgyUsageProvider(provider)
 }
 
-// replaceSingleAgyRuntimeUsage preserves replacement for a legacy companion with one account. Once a runtime has
-// reported multiple accounts, a locally inferred identity cannot safely replace any of them.
 func replaceSingleAgyRuntimeUsage(accounts map[string]proto.UsageNodeAccount, base string, sampledAt time.Time) bool {
-	if legacy, ok := accounts[base]; ok && isAgyUsageProvider(legacy.Provider) && sampledAt.Before(legacy.SampledAt) {
-		return false
-	}
-	var previous string
-	for source, account := range accounts {
-		if strings.HasPrefix(source, base+":") && isAgyUsageProvider(account.Provider) {
-			if previous != "" || sampledAt.Before(account.SampledAt) {
-				return false
-			}
-			previous = source
-		}
-	}
-	delete(accounts, previous)
-	return true
+	return usagequota.ReplaceSingleAgyRuntimeUsage(accounts, base, sampledAt)
 }
 
-// replaceBuiltinAgyRuntimeUsage ensures the single-slot built-in "runtime:agy" source evicts any older
-// "runtime:agy" / "runtime:agy:*" Antigravity entries when switching accounts or refreshing a verified account.
-// It rejects out-of-order reports older than an existing "runtime:agy" Antigravity reading and never touches
-// other runtimes ("runtime:agydesktop*", "runtime:antigravity-desktop*", "agy-launcher:*", custom runtimes) or
-// non-Antigravity providers.
 func replaceBuiltinAgyRuntimeUsage(accounts map[string]proto.UsageNodeAccount, targetSource string, sampledAt time.Time) bool {
-	const base = "runtime:" + agyRuntimeID
-	const prefix = base + ":"
-	var stale []string
-	for source, account := range accounts {
-		if (source != base && !strings.HasPrefix(source, prefix)) || !isAgyUsageProvider(account.Provider) {
-			continue
-		}
-		if sampledAt.Before(account.SampledAt) {
-			return false
-		}
-		if source != targetSource {
-			stale = append(stale, source)
-		}
-	}
-	for _, source := range stale {
-		delete(accounts, source)
-	}
-	return true
+	return usagequota.ReplaceBuiltinAgyRuntimeUsage(accounts, targetSource, sampledAt)
 }
 
-// hasBuiltinAgyNamedOrKeyedEntry reports whether accounts already holds an identified built-in "runtime:agy"
-// Antigravity entry (either a keyed "runtime:agy:<key>" slot or a non-placeholder named "runtime:agy" entry).
 func hasBuiltinAgyNamedOrKeyedEntry(accounts map[string]proto.UsageNodeAccount) bool {
-	const base = "runtime:" + agyRuntimeID
-	const prefix = base + ":"
-	for k, existing := range accounts {
-		if !isAgyUsageProvider(existing.Provider) {
-			continue
-		}
-		if strings.HasPrefix(k, prefix) {
-			return true
-		}
-		if k == base && agyUsageLabel(existing.UsageAccount) != "" {
-			return true
-		}
-	}
-	return false
+	return usagequota.HasBuiltinAgyNamedOrKeyedEntry(accounts)
 }
 
 func invalidateAgyIdentityCache() {
@@ -480,30 +332,15 @@ func invalidateAgyIdentityCache() {
 }
 
 func isBuiltinAgyRuntimeSource(source string) bool {
-	return source == "runtime:"+agyRuntimeID || strings.HasPrefix(source, "runtime:"+agyRuntimeID+":")
+	return usagequota.IsBuiltinAgyRuntimeSource(source)
 }
 
 func mergeUsageLaunchers(existing, extra []string) []string {
-	var out []string
-	add := func(items []string) {
-		for _, raw := range items {
-			name := strings.TrimSpace(raw)
-			if name != "" && !slices.Contains(out, name) {
-				out = append(out, name)
-			}
-		}
-	}
-	add(existing)
-	add(extra)
-	slices.Sort(out)
-	return out
+	return usagequota.MergeUsageLaunchers(existing, extra)
 }
 
 func agySampleLaunchers(source string, account proto.UsageNodeAccount) []string {
-	if isBuiltinAgyRuntimeSource(source) {
-		return mergeUsageLaunchers(account.Launchers, []string{agyAgent})
-	}
-	return mergeUsageLaunchers(nil, account.Launchers)
+	return usagequota.AgySampleLaunchers(source, account)
 }
 
 func (n *Node) backfillAgyWrapperLaunchers(view map[string]proto.UsageNodeAccount) {
@@ -540,72 +377,11 @@ func (n *Node) backfillAgyWrapperLaunchers(view map[string]proto.UsageNodeAccoun
 // dedupeAgyUsage keeps the newest sample per account, using an unambiguous email when a key is missing.
 // A tied runtime sample wins. Launchers from deduplicated sources are preserved on the surviving sample.
 func dedupeAgyUsage(accounts map[string]proto.UsageNodeAccount) {
-	isAgySample := func(source string, account proto.UsageNodeAccount) bool {
-		return isAgyUsageProvider(account.Provider) &&
-			(strings.HasPrefix(source, "runtime:agy") || strings.HasPrefix(source, agyUsagePrefix))
-	}
-	emailKeys := make(map[string]string)
-	for source, account := range accounts {
-		if !isAgySample(source, account) || account.AccountKey == "" {
-			continue
-		}
-		if email := agyUsageEmail(cmp.Or(account.AccountLabel, account.Name)); email != "" {
-			if key, seen := emailKeys[email]; seen && key != account.AccountKey {
-				emailKeys[email] = "" // The email cannot identify a unique keyed account.
-			} else {
-				emailKeys[email] = account.AccountKey
-			}
-		}
-	}
-
-	latest := make(map[string]string)
-	for source, account := range accounts {
-		if !isAgySample(source, account) {
-			continue
-		}
-		account.Launchers = agySampleLaunchers(source, account)
-		accounts[source] = account
-		group := "key:" + account.AccountKey
-		if account.AccountKey == "" {
-			email := agyUsageEmail(cmp.Or(account.AccountLabel, account.Name))
-			key, seen := emailKeys[email]
-			if email == "" || seen && key == "" {
-				continue
-			}
-			if key == "" {
-				group = "email:" + email
-			} else {
-				group = "key:" + key
-				account.AccountKey = key
-				accounts[source] = account
-			}
-		}
-		previous, seen := latest[group]
-		if !seen {
-			latest[group] = source
-			continue
-		}
-		prevAccount := accounts[previous]
-		mergedLaunchers := mergeUsageLaunchers(account.Launchers, prevAccount.Launchers)
-		order := account.SampledAt.Compare(prevAccount.SampledAt)
-		if order > 0 || order == 0 && source > previous {
-			account.Launchers = mergedLaunchers
-			accounts[source] = account
-			delete(accounts, previous)
-			latest[group] = source
-		} else {
-			prevAccount.Launchers = mergedLaunchers
-			accounts[previous] = prevAccount
-			delete(accounts, source)
-		}
-	}
+	usagequota.DedupeAgyUsage(accounts)
 }
 
 func agyUsageEmail(name string) string {
-	if !strings.Contains(name, "@") {
-		return ""
-	}
-	return strings.ToLower(cleanAgyText(name, 0))
+	return usagequota.AgyUsageEmail(name)
 }
 
 // probeAgyWrapperUsage reads one wrapper's quota. agy 1.5.22 and later answer `<wrapper> usage --json` without a
@@ -678,14 +454,7 @@ func probeAgyWrapperUsage(ctx context.Context, launcher agyUsageLauncher) proto.
 }
 
 func withAgyWrapperIdentity(account proto.UsageNodeAccount, id agyUserIdentity) proto.UsageNodeAccount {
-	if len(account.Windows) == 0 {
-		return account
-	}
-	account.Name = cmp.Or(id.plan, "Antigravity")
-	account.AccountLabel = id.name
-	account.Plan = id.plan
-	account.AccountKey = id.accountKey
-	return account
+	return usagequota.ApplyAgyWrapperIdentity(account, id.name, id.plan, id.accountKey)
 }
 
 // agyUsageCLIResult is what one `usage` probe settled, as the facts it learned rather than a numbered state. Neither
@@ -858,72 +627,18 @@ func runAgyUsageCLI(ctx context.Context, launcher agyUsageLauncher, gemini strin
 	}}, agyUsageCLIRead
 }
 
-// parseAgyUsageCLI reads `agy usage --json`: {"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name",
-// "buckets":[{"id","window","remaining_fraction","reset_time"}]}]}}} (agy 1.5.24, checked on 2026-12-04). Top-level
-// data.buckets are read too. Shell startup output before the JSON line is skipped. An agy before 1.5.22 exits non-zero
-// with `unexpected argument "usage"`; any failed exit without a usage answer counts as that.
+// parseAgyUsageCLI reads `agy usage --json` and maps the wire core's tri-state outcome onto the
+// node's test-facing result sentinels.
 func parseAgyUsageCLI(stdout, stderr []byte, exited bool, now time.Time) ([]proto.UsageWindow, agyUsageCLIResult) {
-	type cliGroup struct {
-		Name        string                        `json:"name"`
-		DisplayName string                        `json:"displayName"`
-		Buckets     agyQuotaList[json.RawMessage] `json:"buckets"`
-	}
-	type cliUsageEnv struct {
-		Status  string `json:"status"`
-		Command *struct {
-			Name string `json:"name"`
-			Data *struct {
-				Buckets agyQuotaList[json.RawMessage] `json:"buckets"`
-				Groups  agyQuotaList[cliGroup]        `json:"groups"`
-			} `json:"data"`
-		} `json:"command"`
-	}
-	var env cliUsageEnv
-	decoded := false
-	for line := range quota.Candidates(stdout) {
-		var cand cliUsageEnv
-		if json.Unmarshal(line, &cand) == nil && cand.Command != nil && cand.Command.Name == "usage" {
-			env = cand
-			decoded = true
-			break
-		}
-	}
-	if !decoded {
-		if !exited || agyUsageUnsupportedRE.Match(stdout) || agyUsageUnsupportedRE.Match(stderr) {
-			return nil, agyUsageCLIUnsupported
-		}
+	windows, status := quota.ParseCLIUsage(stdout, stderr, exited, now)
+	switch status {
+	case quota.CLIStatusRead:
+		return windows, agyUsageCLIRead
+	case quota.CLIStatusUnsupported:
+		return nil, agyUsageCLIUnsupported
+	default:
 		return nil, agyUsageCLIFailed
 	}
-	if !exited || env.Command.Data == nil || env.Status != "" && !strings.EqualFold(env.Status, "SUCCESS") {
-		return nil, agyUsageCLIFailed
-	}
-	groups := []agyQuotaGroup{{buckets: env.Command.Data.Buckets}}
-	for _, g := range env.Command.Data.Groups {
-		groups = append(groups, agyQuotaGroup{name: cmp.Or(g.Name, g.DisplayName), buckets: g.Buckets})
-	}
-	return agyQuotaWindows(groups, decodeAgyCLIBucket, now), agyUsageCLIRead
-}
-
-func decodeAgyCLIBucket(raw json.RawMessage) (agyQuotaBucket, bool) {
-	var b struct {
-		ID                string   `json:"id"`
-		BucketID          string   `json:"bucketId"`
-		Window            any      `json:"window"`
-		RemainingFraction *float64 `json:"remaining_fraction"`
-		RemainingCamel    *float64 `json:"remainingFraction"`
-		ResetTime         any      `json:"reset_time"`
-		ResetCamel        any      `json:"resetTime"`
-		ModelID           string   `json:"model_id"`
-		ModelCamel        string   `json:"modelId"`
-		Disabled          bool     `json:"disabled"`
-	}
-	if json.Unmarshal(raw, &b) != nil {
-		return agyQuotaBucket{}, false
-	}
-	return agyQuotaBucket{
-		ID: cmp.Or(b.ID, b.BucketID), Window: b.Window, RemainingFraction: cmp.Or(b.RemainingFraction, b.RemainingCamel),
-		ResetTime: cmp.Or(b.ResetTime, b.ResetCamel), ModelID: cmp.Or(b.ModelID, b.ModelCamel), Disabled: b.Disabled,
-	}, true
 }
 
 // probeAgyWrapperUsageACP starts a private ACP worker, reads its quota and signed-in identity, then stops its process
@@ -1124,108 +839,9 @@ func waitAgyUsagePort(ctx context.Context, path string) int {
 	return 0
 }
 
-type agyQuotaList[T any] []T
-
-func (l *agyQuotaList[T]) UnmarshalJSON(data []byte) error {
-	if bytes.Equal(data, []byte("null")) {
-		return errors.New("quota collection must be an array")
-	}
-	return json.Unmarshal(data, (*[]T)(l))
-}
-
-// parseAgyQuotaWindows reads the quota envelope from RetrieveUserQuotaSummary.
+// parseAgyQuotaWindows reads the quota envelope from RetrieveUserQuotaSummary via the agy/quota wire core.
 func parseAgyQuotaWindows(payload []byte, now time.Time) []proto.UsageWindow {
-	var quota struct {
-		Response *struct {
-			Buckets agyQuotaList[json.RawMessage] `json:"buckets"`
-			Groups  agyQuotaList[struct {
-				DisplayName string                        `json:"displayName"`
-				Buckets     agyQuotaList[json.RawMessage] `json:"buckets"`
-			}] `json:"groups"`
-		} `json:"response"`
-	}
-	if json.Unmarshal(payload, &quota) != nil || quota.Response == nil {
-		return nil
-	}
-	groups := []agyQuotaGroup{{buckets: quota.Response.Buckets}}
-	for _, g := range quota.Response.Groups {
-		groups = append(groups, agyQuotaGroup{name: g.DisplayName, buckets: g.Buckets})
-	}
-	return agyQuotaWindows(groups, decodeAgyNativeBucket, now)
-}
-
-// agyQuotaBucket is one quota bucket as either source spells it.
-type agyQuotaBucket struct {
-	ID                string
-	Window            any
-	RemainingFraction *float64
-	ResetTime         any
-	ModelID           string
-	Disabled          bool
-}
-
-// agyQuotaGroup is a named group of raw buckets; the top-level buckets are a group without a name.
-type agyQuotaGroup struct {
-	name    string
-	buckets []json.RawMessage
-}
-
-func decodeAgyNativeBucket(raw json.RawMessage) (agyQuotaBucket, bool) {
-	var b struct {
-		ID                string   `json:"bucketId"`
-		Window            any      `json:"window"`
-		RemainingFraction *float64 `json:"remainingFraction"`
-		ResetTime         any      `json:"resetTime"`
-		ModelID           string   `json:"modelId"`
-		Disabled          bool     `json:"disabled"`
-	}
-	if json.Unmarshal(raw, &b) != nil {
-		return agyQuotaBucket{}, false
-	}
-	return agyQuotaBucket(b), true
-}
-
-// agyQuotaWindows turns buckets into usage windows. An earlier group (the top-level buckets first) wins if a later one
-// repeats the same model and window length. An unset or epoch-zero reset is an open window, while an elapsed reset
-// drops it. A bucket without a remaining fraction, a disabled one, or one with no readable length is skipped.
-func agyQuotaWindows(groups []agyQuotaGroup, decode func(json.RawMessage) (agyQuotaBucket, bool), now time.Time) []proto.UsageWindow {
-	type windowKey struct {
-		minutes int
-		model   string
-	}
-	seen := map[windowKey]bool{}
-	var windows []proto.UsageWindow
-	for _, group := range groups {
-		for _, raw := range group.buckets {
-			bucket, ok := decode(raw)
-			if !ok || bucket.RemainingFraction == nil || bucket.Disabled {
-				continue
-			}
-			window, _ := bucket.Window.(string)
-			minutes := quota.Minutes(window, bucket.ID)
-			model := cleanAgyText(cmp.Or(bucket.ModelID, group.name), 256)
-			key := windowKey{minutes, model}
-			if minutes == 0 || seen[key] {
-				continue
-			}
-			var resetsAt *time.Time
-			if value, ok := bucket.ResetTime.(string); ok {
-				if reset, err := time.Parse(time.RFC3339Nano, value); err == nil && reset.After(time.Unix(0, 0)) {
-					if !reset.After(now) {
-						continue
-					}
-					utc := reset.UTC()
-					resetsAt = &utc
-				}
-			}
-			seen[key] = true
-			windows = append(windows, proto.UsageWindow{
-				Label: proto.WindowLabel(minutes), WindowMinutes: minutes,
-				UsedPercent: clampPercent((1 - *bucket.RemainingFraction) * 100), ResetsAt: resetsAt, Model: model,
-			})
-		}
-	}
-	return liveWindows(windows, now)
+	return quota.ParseQuotaWindows(payload, now)
 }
 
 type agyUserIdentity struct {
@@ -1320,15 +936,7 @@ func probeLocalAgyUserStatus() (agyUserIdentity, bool) {
 }
 
 func agyNativeHTTPPort(log []byte) int {
-	m := agyNativeHTTPPortRE.FindSubmatch(log)
-	if m == nil {
-		return 0
-	}
-	port, err := strconv.Atoi(string(m[1]))
-	if err != nil || port <= 0 || port > 65535 {
-		return 0
-	}
-	return port
+	return quota.HTTPPort(log)
 }
 
 func queryAgyUserStatusPort(ctx context.Context, client *http.Client, port int, csrfToken string) (agyUserIdentity, bool) {
@@ -1342,102 +950,28 @@ func queryAgyUserStatusPort(ctx context.Context, client *http.Client, port int, 
 }
 
 func parseAgyUserStatusJSON(payload []byte) (agyUserIdentity, bool) {
-	var env struct {
-		UserStatus *struct {
-			Email      string `json:"email"`
-			Name       string `json:"name"`
-			PlanStatus struct {
-				PlanInfo struct {
-					PlanName string `json:"planName"`
-				} `json:"planInfo"`
-			} `json:"planStatus"`
-			UserTier struct {
-				ID   string `json:"id"`
-				Name string `json:"name"`
-			} `json:"userTier"`
-		} `json:"userStatus"`
-		PlanInfo struct {
-			PlanName string `json:"planName"`
-		} `json:"planInfo"`
-	}
-	if json.Unmarshal(payload, &env) != nil || env.UserStatus == nil {
+	us, ok := quota.ParseUserStatusJSON(payload)
+	if !ok {
 		return agyUserIdentity{}, false
 	}
-	us := env.UserStatus
-	rawEmail := cleanAgyText(us.Email, 0)
-	name := cleanAgyText(us.Email, 128)
-	if name == "" {
-		name = cleanAgyText(us.Name, 128)
-	}
-	plan := cleanAgyText(us.UserTier.Name, 128)
-	if plan == "" {
-		plan = cleanAgyText(us.PlanStatus.PlanInfo.PlanName, 128)
-	}
-	if plan == "" {
-		plan = cleanAgyText(env.PlanInfo.PlanName, 128)
-	}
-	if plan == "" {
-		plan = cleanAgyText(us.UserTier.ID, 128)
-	}
-	accountKey := agyAccountKey(rawEmail)
-	if name == "" && accountKey == "" {
-		return agyUserIdentity{}, false
-	}
-	return agyUserIdentity{name: name, plan: plan, accountKey: accountKey}, true
+	return agyUserIdentity{
+		name: us.Name, plan: us.Plan, accountKey: usagequota.AgyAccountKey(us.Email),
+	}, true
 }
 
 func agyAccountKey(cleanEmail string) string {
-	if cleanEmail == "" {
-		return ""
-	}
-	sum := sha256.Sum256([]byte("agy:" + strings.ToLower(cleanEmail)))
-	return hex.EncodeToString(sum[:])
+	return usagequota.AgyAccountKey(cleanEmail)
 }
 
 func cleanAgyText(s string, maxBytes int) string {
-	var b strings.Builder
-	space := false
-	for _, r := range s {
-		if r <= 0x1f || r == 0x7f || r == ' ' || r == '\t' || r == '\n' || r == '\r' {
-			space = true
-			continue
-		}
-		if space && b.Len() > 0 {
-			b.WriteByte(' ')
-		}
-		space = false
-		b.WriteRune(r)
-	}
-	cleaned := strings.TrimSpace(b.String())
-	if maxBytes <= 0 || len(cleaned) <= maxBytes {
-		return cleaned
-	}
-	n := 0
-	for i := range cleaned {
-		_, w := utf8.DecodeRuneInString(cleaned[i:])
-		if i+w > maxBytes {
-			break
-		}
-		n = i + w
-	}
-	return strings.TrimSpace(cleaned[:n])
+	return usagequota.CleanText(s, maxBytes)
 }
 
 // Older companions used the account label as the title. Keep that metadata without changing identity keys.
 func normalizeAgyUsageTitle(a *proto.UsageAccount) {
-	if a.ReadingSource == proto.UsageReadingLocalFile || !isAgyUsageProvider(a.Provider) {
-		return
-	}
-	a.AccountLabel = cleanAgyText(agyUsageLabel(*a), 128)
-	a.Name = cmp.Or(a.Plan, "Antigravity")
+	usagequota.NormalizeAgyUsageTitle(a)
 }
 
 func agyUsageLabel(a proto.UsageAccount) string {
-	if a.AccountLabel != "" {
-		return a.AccountLabel
-	}
-	if a.Name == a.Plan || strings.EqualFold(strings.TrimSpace(a.Name), "Antigravity") {
-		return ""
-	}
-	return a.Name
+	return usagequota.AgyUsageLabel(a)
 }

@@ -18,7 +18,7 @@ import (
 
 func TestDurableReportDeadLettersPermanentRefusal(t *testing.T) {
 	oldAlert := deadLetterAlertFunc
-	deadLetterAlertFunc = func(deadLetterAlert) error { return nil }
+	deadLetterAlertFunc = func(deadLetterAlert) (string, error) { return deadLetterNotifySent, nil }
 	t.Cleanup(func() { deadLetterAlertFunc = oldAlert })
 	for _, when := range []string{"initial", "replay"} {
 		t.Run(when, func(t *testing.T) {

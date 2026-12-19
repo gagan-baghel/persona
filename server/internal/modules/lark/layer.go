@@ -291,7 +291,7 @@ func (l *Layer) Reply(ctx context.Context, to assistantwire.ChannelTarget, reply
 
 // AnswerCards lays out an answer as the bot's cards, each with the text it goes as when the card is refused.
 func (l *Layer) AnswerCards(lang i18n.Lang, name func(*url.URL) string, answer string, quiet bool, steps []string, foot string) ([]*botcard.Card, []string) {
-	return answerCardParts(answerCards(lang, name, answer, quiet, steps, foot, nil))
+	return answerCardParts(answerCards(context.Background(), lang, name, answer, quiet, steps, foot, nil, nil))
 }
 
 func answerCardParts(acs []botAnswerCard) ([]*botcard.Card, []string) {

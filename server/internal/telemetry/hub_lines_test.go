@@ -1,6 +1,7 @@
 package telemetry
 
 import (
+	"bytes"
 	"io"
 	"log"
 	"testing"
@@ -21,7 +22,7 @@ func TestSlotHubLinesBecomeMetricPoints(t *testing.T) {
 		t.Fatal("did not start")
 	}
 	hub := log.New(&errreport.Tee{W: io.Discard}, "[slot a] ", log.LstdFlags)
-	hub.Printf(`traffic minute=2026-12-18T10:00:00Z identity=9f86d081 registration=none platform=ios source=app ` +
+	hub.Printf(`INFO traffic minute=2026-12-18T10:00:00Z identity=9f86d081 registration=none platform=ios source=app ` +
 		`platform_basis=client-hello source_basis=header route="GET /api/v1/agents/{id}" event=http action=completed ` +
 		`status=200 count=3 body_bytes=120 max_body_bytes=80 elapsed_ms=45`)
 	r.Stop()
@@ -49,6 +50,11 @@ func TestSlotHubLinesBecomeMetricPoints(t *testing.T) {
 		}
 		if points == 0 {
 			t.Errorf("an export of %d bytes carries no point", len(body))
+		}
+	}
+	for _, body := range rc.bodies["/v1/logs"] {
+		if bytes.Contains(body, []byte("traffic minute=")) {
+			t.Error("a totals line went out as a log record too")
 		}
 	}
 	if requests != 3 {

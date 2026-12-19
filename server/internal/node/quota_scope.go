@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"slices"
 
+	"github.com/nwverse/persona/server/internal/agentexec/usagequota"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -12,7 +13,7 @@ func quotaProfileScope(agent, dir string) string {
 	if !filepath.IsAbs(dir) {
 		return ""
 	}
-	return agent + ":" + codexUsageKey(realPath(dir))
+	return usagequota.ProfileScopeKey(agent, realPath(dir))
 }
 
 func runtimeQuotaScope(runtime, launcher string) string {

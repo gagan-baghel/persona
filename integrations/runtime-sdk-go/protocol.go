@@ -91,11 +91,15 @@ type CancelEvent struct {
 
 // HelloRequest is the runtime → node payload for runtime.hello.
 type HelloRequest struct {
-	Runtime          string            `json:"runtime"`
-	Name             string            `json:"name,omitempty"`
-	Agent            string            `json:"agent,omitempty"`
-	Version          string            `json:"version,omitempty"`
-	Instance         string            `json:"instance,omitempty"`
+	Runtime  string `json:"runtime"`
+	Name     string `json:"name,omitempty"`
+	Agent    string `json:"agent,omitempty"`
+	Version  string `json:"version,omitempty"`
+	Instance string `json:"instance,omitempty"`
+	// RelayTicket is the W7-2b per-run relay ticket the node minted and handed
+	// to the child via PERSONA_RUNTIME_TICKET. It is empty for direct/daemon
+	// connections. The node verifies it against the active run grant.
+	RelayTicket      string            `json:"relay_ticket,omitempty"`
 	CompanionSource  string            `json:"companion_source,omitempty"`
 	CompanionHash    string            `json:"companion_hash,omitempty"`
 	CompanionVersion string            `json:"companion_version,omitempty"`

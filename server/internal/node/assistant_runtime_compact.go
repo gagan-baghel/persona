@@ -16,6 +16,7 @@ import (
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/textfmt"
 	"github.com/nwverse/persona/server/internal/transcript"
+	"github.com/nwverse/persona/server/internal/writeboundary"
 )
 
 type runtimeCompaction struct {
@@ -191,7 +192,7 @@ func (n *Node) startRuntimeCompactionLocked(ctx context.Context, host *runtimeCo
 	}
 	params := nodekit.CompactParams(id, compactText, cwd, localAgy, silent)
 	if main && host != nil && host.agent() == agyAgent {
-		writeProfile.apply(params, host)
+		writeboundary.ApplyRuntimeProfile(params, writeProfile, host.supportsWriteProfiles())
 	}
 	if isGuest {
 		params["assistant"] = true

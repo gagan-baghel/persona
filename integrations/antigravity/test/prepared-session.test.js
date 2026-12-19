@@ -73,7 +73,12 @@ test('managed Assistant mounts Persona MCP only after returning the prepared con
     code: 'agy_mcp_unavailable',
   })
   const resumes = f.calls().filter(({ method }) => method === 'session/resume')
-  assert.equal(resumes.length, 3)
+  // The first worker spends its bounded reconnect round (triggering resume + two retries), is flagged stale and
+  // replaced inside the same request; the one automatic in-request retry spends the same bounded round on the fresh
+  // worker. The fake agy never starts the Persona proxy, so both rounds stay unconfirmed and the send still refuses.
+  assert.equal(resumes.length, 6)
+  const workers = [...new Set(resumes.map(({ worker }) => worker))]
+  assert.equal(workers.length, 2, 'the in-request retry runs on the replacement process')
   for (const { params } of resumes) {
     assert.equal(params.sessionId, id.slice(4))
     assert.equal(params.cwd, f.cwd)

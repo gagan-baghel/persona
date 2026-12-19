@@ -70,6 +70,8 @@ var (
 		`private[_-]?key|access[_-]?key(?:[_-]?id)?|credentials?|dsn|session_?id)` +
 		`|authorization|proxy-authorization|cookie|set-cookie|sid|auth|key|signature|sig)` +
 		`(["']?\s*[:=]\s*["']?)([^\s"'&,;]+)`)
+	// a one-time code named before it: "setup code AB12-CD34", a pairing, join or invite code
+	codeSecret = lazyre.New(`(?i)\b((?:setup|pairing|join|one-time|invite|verification|recovery) code)(:?\s+)([A-Za-z0-9][A-Za-z0-9-]{3,})`)
 	// an auth scheme and its credential: Bearer x, Basic x
 	schemeSecret = lazyre.New(`(?i)\b(bearer|basic|token)(\s+)([A-Za-z0-9._~+/\-]{8,}=*)`)
 	// tokens by their look: well-known prefixes, JWTs, long hex
@@ -105,6 +107,7 @@ func (s *Scrubber) Text(v string) string {
 	})
 	v = schemeSecret.ReplaceAllString(v, "${1}${2}"+Redacted)
 	v = namedSecret.ReplaceAllString(v, "${1}${2}"+Redacted)
+	v = codeSecret.ReplaceAllString(v, "${1}${2}"+Redacted)
 	v = tokenLike.ReplaceAllString(v, Redacted)
 	v = blob.ReplaceAllStringFunc(v, func(m string) string {
 		if strings.ContainsAny(m, "0123456789") && strings.IndexFunc(m, unicode.IsLetter) >= 0 {

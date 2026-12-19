@@ -14,6 +14,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/linkroles"
 	"github.com/nwverse/persona/server/internal/assistant/logicalrow"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
+	"github.com/nwverse/persona/server/internal/assistant/task/taskapp/roundbind"
 	"github.com/nwverse/persona/server/internal/assistant/turnread"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
@@ -610,7 +611,7 @@ func (s *Service) canFastSettleDoneReport(ctx context.Context, machine, sid stri
 		}
 	}
 	gone := supersededAgents(t, rawAgents)
-	agents := s.proveStoppedAgents(ctx, currentTaskAgents(rawAgents, gone))
+	agents := s.proveStoppedAgents(ctx, t, currentTaskAgents(rawAgents, gone))
 	if !taskAgentsSettledCurrent(t, agents, gone) {
 		return false
 	}
@@ -882,7 +883,8 @@ func (s *Service) settleTurnReporting(ctx context.Context, machine, sid, unheard
 			provenStopped[[2]string{c.MachineID, c.SessionID}] = true
 		}
 	}
-	agents := s.proveStoppedAgents(ctx, curRaw) // unknown or node-proven stopped rows whose transcript showed the turn closed settle (task_turns.go)
+	agents, proofs := s.proveStoppedRound(ctx, t, curRaw) // unknown or node-proven stopped rows whose transcript showed the turn closed settle (task_turns.go)
+	roundbind.ProofsTaken(t.ID)                           // the representative below comes from these proofs, whatever is on record by then
 	var inboxRecipient proto.Session
 	if s.taskInboxRecipient(ctx, t.ID, machine, sid) {
 		for _, c := range agents {
@@ -934,11 +936,6 @@ func (s *Service) settleTurnReporting(ctx context.Context, machine, sid, unheard
 			s.taskTurnEndedAfter(ctx, machine, sid, limitLookAgain(c, now))
 			return settleLater
 		}
-		cStopped := provenStopped[[2]string{c.MachineID, c.SessionID}]
-		lastStopped := last.SessionID != "" && provenStopped[[2]string{last.MachineID, last.SessionID}]
-		if last.SessionID == "" || (!cStopped && lastStopped) || (cStopped == lastStopped && c.UpdatedAt.After(last.UpdatedAt)) {
-			last = c
-		}
 		// The node's word, whatever the state now; or, once it stopped, Claude Code's last words when they are the
 		// error ("API Error: …", "Not logged in · …"): the node's raw list has no turn error for those (fleet.go
 		// turnError reads them for the apps).
@@ -954,7 +951,7 @@ func (s *Service) settleTurnReporting(ctx context.Context, machine, sid, unheard
 			cut.TurnError, cut.TurnErrorKind = text, kind
 		}
 	}
-	if inboxRecipient.SessionID != "" {
+	if last, _ = roundbind.SelectRankedSession(agents, proofs.Rank); inboxRecipient.SessionID != "" {
 		last = inboxRecipient // another Agent's newer timestamp cannot choose this event's transcript
 	}
 	var items []proto.Item
@@ -1003,9 +1000,9 @@ func (s *Service) settleTurnReporting(ctx context.Context, machine, sid, unheard
 	// With the reservation, under the task lock: no look sees the one without the other (turnStartHeard), and the
 	// sweep leaves this turn alone while its end is handled here. The mark is in memory: nothing here waits for the
 	// ledger, whose mutex is held across its database writes (turnsState's lock order, task_turns.go).
-	s.taskJudging(t.ID, 1)
+	s.tasks.turns.judging.Add(t.ID, 1)
 	s.tasks.mu.Unlock()
-	defer s.taskJudging(t.ID, -1)
+	defer s.tasks.turns.judging.Add(t.ID, -1)
 	// Reserve first: resumed-work idle retraction may wait on the turn ledger, and a look must be able to observe this
 	// receipt while that ledger is held. The task's other work still happens before its receipt is written.
 	if missedStart {
@@ -1278,7 +1275,7 @@ func (s *Service) settleTurnReporting(ctx context.Context, machine, sid, unheard
 	if body.Summary == "" {
 		body.Summary = i18n.T(s.lang(cctx), "assistant-tasks.done")
 	}
-	if aborted := s.abortedStoppedChildLabels(curRaw, last); len(aborted) > 0 {
+	if aborted := proofs.AbortedLabels(last); len(aborted) > 0 {
 		body.Summary = taskapp.AnnotateAbortedSubagentReceipt(body.Summary, aborted)
 	}
 	// One receipt, one judgment and one supervision signal for each turn the runtime closed, whatever tells of its end

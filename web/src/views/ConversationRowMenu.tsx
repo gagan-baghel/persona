@@ -14,6 +14,7 @@ import { formerMainMenuItems, useFormerMainChats } from "../lib/former-main";
 import { leaderOrderAfterStep, saveLeaderOrder } from "../lib/leader-order-save";
 import { navigate, routeAt, type Route } from "../lib/router";
 import { sameValue } from "../lib/stable-lines";
+import { channelChoice } from "../lib/labs-catalog";
 import { getState, hubHas, useStore } from "../lib/store";
 import { hue } from "../lib/extension-ui-colors";
 import type { ConversationGroup, Session } from "../lib/types";
@@ -734,7 +735,7 @@ function ConversationRowMenuBody({
     baseItems.splice(at < 0 ? baseItems.length : at, 0, ...moves);
   }
 
-  const mainContextMenuOn = useStore((st) => Boolean(main && !builtIn && !hasCustomItems && st.assistant?.main_context_menu));
+  const mainContextMenuOn = useStore((st) => Boolean(main && !builtIn && !hasCustomItems && (st.assistant?.main_context_menu ?? channelChoice(st.assistant, "main_context_menu"))));
   const { items: priorMainSessions, loading: priorMainsLoading } = useFormerMainChats(mainContextMenuOn, s.manager, s.session_id);
   const priorMainItems = useMemo(
     () => formerMainMenuItems(priorMainSessions, s.manager, (to) => {

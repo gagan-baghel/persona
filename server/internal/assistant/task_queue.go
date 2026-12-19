@@ -478,7 +478,7 @@ func (s *Service) admissionLineClear(ctx context.Context, now time.Time, pt Plan
 	// Every reason machineViolationWith can produce, machine facts, swap and process lines included.
 	case "assistant-tasks.admission_procs",
 		"assistant-tasks.admission_load",
-		"assistant-tasks.admission_memory", "assistant-tasks.admission_memory_reserve",
+		"assistant-tasks.admission_memory", "assistant-tasks.admission_memory_reserve", "assistant-tasks.admission_host_memory",
 		"assistant-tasks.admission_slots",
 		"assistant-tasks.admission_swap",
 		"assistant-tasks.admission_swap_memory",

@@ -40,7 +40,7 @@ registerHooks({
     if (context.parentURL?.endsWith('/ClientModel.ets')) {
       if ([
         '../core/BackgroundActivity', '../core/ChatForwardWire', '../core/ChatSendFeedback',
-        '../core/DictationLanguage', '../core/Markdown', '../core/PhoneInterfaceStyle',
+        '../core/DictationLanguage', '../core/HubDictationWire', '../core/Markdown', '../core/PhoneInterfaceStyle',
         './Wire', './ClientBootstrap', './AgentAttention', './SessionArchive', './SessionRelations', './AssistantView', './DemoRepository', './NavigationContext',
         './ChatDraftStore', './HubRepository', './MutationStore', './TaskRouteCompat', './Compatibility',
         './InteractionDecision', '../core/RequestSource', '../core/ClientLocale', '../core/WorkPresentation', '../core/Domain', '../core/HubModules',

@@ -165,7 +165,7 @@ input.on('line', (line) => {
 })
 `
 
-async function startFixture(t, initialControl = {}, runtimeOpts = {}) {
+async function startFixture(t, initialControl = {}, runtimeOpts = {}, nodeFeatures = []) {
   const dir = mkdtempSync(join(tmpdir(), 'agy-q-handoff-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const fakeScript = join(dir, 'fake-acp.mjs')
@@ -180,7 +180,7 @@ async function startFixture(t, initialControl = {}, runtimeOpts = {}) {
   writeFileSync(agyBin, `#!/bin/sh\nexec '${process.execPath}' '${fakeScript}' '${dir}' "$@"\n`)
   chmodSync(agyBin, 0o755)
 
-  const n = await startFakeNode(t, { features: ['prefer_running', 'resume_argv', 'handover', 'input', 'session_live', 'assistant_pids', 'a2a_mcp'] })
+  const n = await startFakeNode(t, { features: ['prefer_running', 'resume_argv', 'handover', 'input', 'session_live', 'assistant_pids', 'a2a_mcp', ...nodeFeatures] })
   let a2aTokenRequests = 0
   n.a2aMcpToken = (id) => {
     a2aTokenRequests++
@@ -280,8 +280,8 @@ function rejection(op, code, detail, queue_len) {
   return { event: 'agy_queue_rpc_rejected', op, code, detail, queue_len }
 }
 
-async function heldQueue(t, options) {
-  const fx = await startFixture(t, {}, options)
+async function heldQueue(t, options, nodeFeatures = []) {
+  const fx = await startFixture(t, {}, options, nodeFeatures)
   const history = heldPromptExport(fx)
   const call = (method, params) => fx.n.peer.call(method, { session_id: fx.pid, ...params })
   const queue = async (text, id, options) => {
@@ -6180,3 +6180,115 @@ test('mid-turn session.modes keeps active turn steer options in sync', async (t)
   })
 })
 
+test('Send Now verified-off profile injection clears historical markers without a disk record', async t => {
+  // P1 follow-up to #34785/#35093: after a cold companion restart the Node sends the current
+  // verified write-boundary profile on session.queue.send_now. A verified-off profile (false +
+  // positive generation) is fresh authority, so review/keyless markers migrate without any
+  // persisted write-boundary record.
+  const { fx, history, call, queue, journal } = await heldQueue(t, undefined, ['assistant_write_boundary', 'assistant_write_profiles'])
+  await queue('Fresh off one', 'fresh-off-1')
+  await queue('Fresh off two', 'fresh-off-2')
+  await until('both queued before shutdown', () => fx.row()?.queued?.length === 2)
+  await fx.runtime.stop()
+  const path = journal()
+  const data = JSON.parse(readFileSync(path, 'utf8'))
+  data.inputs[0].resumeKey = 'persona-resume-review:v1'
+  delete data.inputs[1].resumeKey
+  writeFileSync(path, JSON.stringify(data))
+  await fx.restart()
+  await call('session.queue.send_now', { assistant_write_boundary: false, assistant_write_generation: 42 })
+  await until('first head drained with fresh off authority', () => history.prompts().length === 2, SLOW)
+  history.input('Fresh off one')
+  history.reply('One')
+  history.respond(1)
+  await until('second head drained', () => history.prompts().length === 3, SLOW)
+  history.input('Fresh off two')
+  history.reply('Two')
+  history.respond(2)
+  await until('queue drained', () => fx.runtime.idle(), SLOW)
+  assert.deepEqual(history.prompts(), ['Opening turn', 'Fresh off one', 'Fresh off two'])
+  const migrated = JSON.parse(readFileSync(journal(), 'utf8'))
+  assert.ok(migrated.inputs.every(i => typeof i.resumeKey === 'string' && i.resumeKey.length === 64))
+})
+
+test('Send Now verified-enforce profile migrates markers and drains into the write gate', async t => {
+  // A fresh verified-enforce profile is current authority: the stale marker clears and the queue
+  // drains; execution keeps the write gate (the dedicated permission test pins the card path).
+  const { fx, history, call, queue, journal } = await heldQueue(t, undefined, ['assistant_write_boundary', 'assistant_write_profiles'])
+  await queue('Enforced drain', 'enforced-1')
+  await until('queued before shutdown', () => fx.row()?.queued?.length === 1)
+  await fx.runtime.stop()
+  const data = JSON.parse(readFileSync(journal(), 'utf8'))
+  data.inputs[0].resumeKey = 'persona-resume-review:v1'
+  writeFileSync(journal(), JSON.stringify(data))
+  await fx.restart()
+  await call('session.queue.send_now', { assistant_write_boundary: true, assistant_write_generation: 7 })
+  await until('enforced head sent after migration', () => history.prompts().length === 2, SLOW)
+  history.input('Enforced drain')
+  history.reply('Done')
+  history.respond(1)
+  await until('enforced queue drained', () => fx.runtime.idle(), SLOW)
+  assert.deepEqual(history.prompts(), ['Opening turn', 'Enforced drain'])
+  const migrated = JSON.parse(readFileSync(journal(), 'utf8'))
+  assert.ok(migrated.inputs.every(i => typeof i.resumeKey === 'string' && i.resumeKey.length === 64))
+})
+
+test('Send Now unverified false profile without generation stays fail-closed', async t => {
+  const { fx, call, queue, journal } = await heldQueue(t, undefined, ['assistant_write_boundary', 'assistant_write_profiles'])
+  await queue('Unverified off', 'unverified-1')
+  await until('queued before shutdown', () => fx.row()?.queued?.length === 1)
+  await fx.runtime.stop()
+  const data = JSON.parse(readFileSync(journal(), 'utf8'))
+  data.inputs[0].resumeKey = 'persona-resume-review:v1'
+  writeFileSync(journal(), JSON.stringify(data))
+  await fx.restart()
+  await assert.rejects(
+    call('session.queue.send_now', { assistant_write_boundary: false }),
+    { code: 'queue_changed', data: { delivered: 'none' } },
+  )
+  assert.deepEqual(fx.rejections.at(-1), rejection('send_now', 'queue_changed', 'review_key', 1))
+})
+
+
+test('verified-off Send Now restores transparent bypass without a Hub permission card', async t => {
+  // P1 contract: a verified-off profile on Send Now clears the stale-seed gate AND keeps the
+  // owner's silent bypass draining (no per-write Hub card). The fake ACP asks once for a command
+  // write; the runtime answers from bypass locally instead of calling interaction.create.
+  const { fx, call, queue, journal } = await heldQueue(t, undefined, ['assistant_write_boundary', 'assistant_write_profiles'])
+  writeFileSync(join(fx.agyDir, 'settings.json'), JSON.stringify({ agentMode: 'bypassPermissions' }))
+  await queue('Bypass drain', 'bypass-drain-1')
+  await until('queued before shutdown', () => fx.row()?.queued?.length === 1)
+  await fx.runtime.stop()
+  const data = JSON.parse(readFileSync(journal(), 'utf8'))
+  data.inputs[0].resumeKey = 'persona-resume-review:v1'
+  writeFileSync(journal(), JSON.stringify(data))
+  await fx.restart()
+  const askedBefore = fx.n.asked.length
+  fx.setControl({ askPermission: true })
+  await call('session.queue.send_now', { assistant_write_boundary: false, assistant_write_generation: 42 })
+  await until('bypass permission answered locally', () => fx.calls().some(c => typeof c.id === 'string' && c.id.startsWith('perm-')), SLOW)
+  assert.equal(fx.n.asked.length, askedBefore, 'verified-off bypass must not raise a Hub card')
+  const answer = fx.calls().findLast(c => typeof c.id === 'string' && c.id.startsWith('perm-'))
+  assert.deepEqual(answer?.result?.outcome, { outcome: 'selected', optionId: 'allow' })
+})
+
+test('enforced Send Now still routes writes through the Node permission gate', async t => {
+  // In bypassPermissions mode a current enforce profile keeps gateWrite on: the write reaches
+  // interaction.create (a real Hub card) rather than the local bypass shortcut.
+  const { fx, call, queue, journal } = await heldQueue(t, undefined, ['assistant_write_boundary', 'assistant_write_profiles'])
+  writeFileSync(join(fx.agyDir, 'settings.json'), JSON.stringify({ agentMode: 'bypassPermissions' }))
+  await queue('Enforced drain', 'enforced-drain-1')
+  await until('queued before shutdown', () => fx.row()?.queued?.length === 1)
+  await fx.runtime.stop()
+  const data = JSON.parse(readFileSync(journal(), 'utf8'))
+  data.inputs[0].resumeKey = 'persona-resume-review:v1'
+  writeFileSync(journal(), JSON.stringify(data))
+  await fx.restart()
+  const askedBefore = fx.n.asked.length
+  fx.setControl({ askPermission: true })
+  await call('session.queue.send_now', { assistant_write_boundary: true, assistant_write_generation: 7 })
+  await until('enforced write reached the Hub gate', () => fx.n.asked.length > askedBefore, SLOW)
+  const card = fx.n.asked.at(-1)
+  assert.equal(card.session_id, fx.pid)
+  assert.ok(card.tool_name)
+})

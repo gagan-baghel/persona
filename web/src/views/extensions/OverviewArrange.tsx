@@ -5,13 +5,14 @@
 // that are only moved), which also make the card or the bar itself draggable onto another. The patterns are the
 // sidebar's pages' (Settings › General › Sidebar pages, views/settings/SidebarPages.tsx): a drag with ↑ / ↓ beside it
 // for the keyboard and touch, a switch to show or hide, a native select, the same footer about the hub.
-import { useEffect, useRef } from "react";
+import { useEffect, useId, useRef } from "react";
 import { t } from "../../i18n";
 import type { UIPlace } from "../../lib/extension-ui";
 import { ALWAYS_SHOWN, cardKey, getOverviewPrefs, overviewRevision, saveOverview, sectionKey, useOverviewKept, useOverviewPrefs, useSectionsLocal, type ArrangedItem, type CardSpan, type OverviewEntry, type SectionId } from "../../lib/overview-cards";
 import { changeEntry, dropEntry, entriesOf, moveEntry, written } from "../../lib/overview-edit";
 import { useStartPageSynced } from "../../lib/start-page";
 import { Button, cx, IconButton, Switch, toast } from "../../ui/atoms";
+import { DisclosureBody, DisclosureHeader } from "../../ui/DisclosureSection";
 import { Icon } from "../../ui/icons";
 
 const FIELD = "h-8 min-w-0 rounded-control bg-field px-2.5 text-meta text-ink shadow-inset-field outline-none focus:shadow-[inset_0_0_0_1px_var(--accent)]";
@@ -29,14 +30,68 @@ const TITLE: Record<SectionId, () => string> = {
 };
 
 /** The heading over Overview being arranged (`onDone`), one card's controls (`card`) or a section's bar (`section`). */
-export function OverviewArrange({ items, card, section, onDone }: { items: Items; card?: UIPlace; section?: SectionId; onDone?: () => void }) {
+export function OverviewArrange({ items, card, section, guided = false, toggleExpanded, onDone }: { items: Items; card?: UIPlace; section?: SectionId; guided?: boolean; toggleExpanded?: () => void; onDone?: () => void }) {
   if (card) return <EditBar items={items} place={card} />;
-  if (section) return <SectionBar items={items} section={section} />;
-  return <EditHead onDone={() => onDone?.()} />;
+  if (section) return <SectionBar items={items} section={section} guided={guided} />;
+  const selected = items.filter((item) => !item.hidden);
+  return (
+    <EditHead
+      guided={guided}
+      toggleExpanded={toggleExpanded}
+      selected={selected.length}
+      order={guided ? selected.map((item) => "section" in item ? TITLE[item.section]() : item.card.title).join(" → ") : ""}
+      total={items.length}
+      hasCards={items.some((item) => "card" in item)}
+      onDone={() => onDone?.()}
+    />
+  );
+}
+
+/** The same switches that choose sections explain what each one offers while the guide is open. */
+const PURPOSE: Record<SectionId, () => string> = {
+  knowledge: () => t("extensions-overviewarrange.notes"),
+  persona: () => t("extensions-overviewarrange.routines"),
+  tokens: () => t("extensions-overviewarrange.usage"),
+  computers: () => t("extensions-overviewarrange.devices"),
+};
+
+function SetupGuide({ order, hasCards, guided, toggleExpanded }: { order: string; hasCards: boolean; guided: boolean; toggleExpanded: () => void }) {
+  const body = useId();
+  return (
+    <div className="mt-1 w-full rounded-card bg-field">
+      <DisclosureHeader open={guided} onToggle={toggleExpanded} controls={body} chevron="end" className="flex min-h-11 w-full items-center justify-between gap-2 px-3 text-meta font-medium text-accent-ink">
+        {t("extensions-overviewarrange.start")}
+      </DisclosureHeader>
+      <DisclosureBody open={guided} id={body} lazy className="px-3 pb-3 text-meta text-ink-2">
+        <ol className="ml-4 list-decimal space-y-2 marker:text-ink-3">
+          <li><strong className="font-medium text-ink">{t("extensions-overviewarrange.ask")}</strong> {t("extensions-overviewarrange.ask_example")}</li>
+          <li><strong className="font-medium text-ink">{t("extensions-overviewarrange.review")}</strong> {t("extensions-overviewarrange.review_hint", { today: t("overview-morning.today"), follow: t("overview-morning.follow") })}</li>
+          <li><strong className="font-medium text-ink">{t("extensions-overviewarrange.choose")}</strong> {t("extensions-overviewarrange.choose_hint", { name: TITLE.knowledge() })} {hasCards && t("extensions-overviewarrange.optional_cards")}</li>
+        </ol>
+        <p className="mt-3 border-t border-line pt-2 text-label font-medium">{t("extensions-overviewarrange.preview")}</p>
+        <p aria-live="polite" className="mt-1 max-h-24 overflow-y-auto break-words text-meta text-ink">{order || t("extensions-overviewarrange.empty_order")}</p>
+        <p className="mt-1 text-label">{t("extensions-overviewarrange.finish", { done: t("extensions-overviewarrange.done"), general: t("settings-v2.cat_general"), start: t("settings.start_page") })}</p>
+      </DisclosureBody>
+    </div>
+  );
 }
 
 /** Over Overview while it is arranged: what to do, whether every device follows, Reset (with Undo) and Done. */
-function EditHead({ onDone }: { onDone: () => void }) {
+function EditHead({ selected, order, total, hasCards, guided, toggleExpanded, onDone }: { selected: number; order: string; total: number; hasCards: boolean; guided: boolean; toggleExpanded?: () => void; onDone: () => void }) {
+  const heading = useRef<HTMLHeadingElement>(null);
+  // On narrow screens the editor follows the day's agenda. Bring it into view once, when its chunk opens.
+  useEffect(() => {
+    const el = heading.current;
+    if (!el) return;
+    const previous = document.activeElement;
+    el.focus({ preventScroll: true });
+    const { top } = el.getBoundingClientRect();
+    // A heading near the top can still be clipped by Overview's own scroll area below its header.
+    el.scrollIntoView?.({ block: top > window.innerHeight / 2 ? "start" : "nearest", inline: "nearest" });
+    return () => {
+      if (previous instanceof HTMLElement && previous.isConnected) previous.focus();
+    };
+  }, []);
   const prefs = useOverviewPrefs();
   const route = useStartPageSynced();
   const field = useOverviewKept();
@@ -51,12 +106,12 @@ function EditHead({ onDone }: { onDone: () => void }) {
     toast(t("extensions-overviewarrange.reset_done"), "info", { label: t("extensions-overviewarrange.undo"), run: undo });
   };
   return (
-    <div data-overview-arrange className="flex flex-wrap items-start gap-x-3 gap-y-2">
-      <div className="min-w-48 flex-1">
-        <h2 className="text-meta font-medium text-ink">{t("extensions-overviewarrange.title")}</h2>
-        <p className="mt-0.5 text-label leading-[1.5] text-ink-2">
-          {t("extensions-overviewarrange.line", { hint: t("extensions-overviewarrange.hint"), where: !synced ? t("settings.start_page_footer_local") : sectionsHere ? t("extensions-overviewarrange.sections_local") : t("settings.start_page_footer_synced") })}
-        </p>
+    <div data-overview-arrange className="flex flex-wrap items-start gap-x-3 gap-y-1">
+      <div className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2 pt-0.5">
+        <h2 ref={heading} tabIndex={-1} className="scroll-mt-4 text-base font-semibold text-ink">{t("extensions-overviewarrange.title")}</h2>
+        <span role="status" className="text-label text-ink-2 tabular-nums">
+          {selected ? t("extensions-overviewarrange.selected", { selected, total }) : t("extensions-overviewarrange.none")}
+        </span>
       </div>
       <div className="ml-auto flex items-center gap-2" data-ui-protected="true">
         {prefs.length > 0 && (
@@ -70,6 +125,13 @@ function EditHead({ onDone }: { onDone: () => void }) {
           {t("extensions-overviewarrange.done")}
         </Button>
       </div>
+      <p className="w-full text-meta text-ink-2">
+        {hasCards ? t("extensions-overviewarrange.hint") : t("extensions-overviewarrange.sections_hint")}
+      </p>
+      <p className="w-full text-label text-ink-3">
+        {!synced ? t("settings.start_page_footer_local") : sectionsHere ? t("extensions-overviewarrange.sections_local") : t("settings.start_page_footer_synced")}
+      </p>
+      {toggleExpanded && <SetupGuide order={order} hasCards={hasCards} guided={guided} toggleExpanded={toggleExpanded} />}
     </div>
   );
 }
@@ -184,7 +246,8 @@ function EditBar({ items, place }: { items: Items; place: UIPlace }) {
 /** One of Overview's own sections while Overview is arranged (#10905), in its place: a bar, the row's width, with its
  *  handle and name, earlier / later and its switch; a hidden one as its outline. Needs you and Stuck have no switch:
  *  they are only moved (ALWAYS_SHOWN), and the bar says so. */
-function SectionBar({ items, section }: { items: Items; section: SectionId }) {
+function SectionBar({ items, section, guided }: { items: Items; section: SectionId; guided: boolean }) {
+  const hintId = useId();
   const key = sectionKey(section);
   const title = TITLE[section]();
   const at = items.findIndex((c) => c.key === key);
@@ -205,6 +268,7 @@ function SectionBar({ items, section }: { items: Items; section: SectionId }) {
       <Grip />
       <div className="min-w-24 flex-1">
         <h2 className={cx("truncate text-meta font-medium", hidden ? "text-ink-3" : "text-ink")}>{title}</h2>
+        {guided && <p id={hintId} className="text-label text-ink-2">{PURPOSE[section]()}</p>}
         {(hidden || fixed) && <div className="truncate text-submeta text-ink-3">{fixed ? t("extensions-overviewarrange.always_shown") : t("extensions-overviewarrange.section_hidden")}</div>}
       </div>
       <div className="ml-auto flex items-center gap-1.5">
@@ -215,7 +279,7 @@ function SectionBar({ items, section }: { items: Items; section: SectionId }) {
             <Switch on onChange={() => {}} label="" />
           </span>
         ) : (
-          <Switch on={!hidden} onChange={(v) => change(items, (l) => changeEntry(l, key, { hidden: !v }))} label={t("extensions-overviewarrange.show", { name: title })} />
+          <Switch on={!hidden} describedBy={guided ? hintId : undefined} onChange={(v) => change(items, (l) => changeEntry(l, key, { hidden: !v }))} label={t("extensions-overviewarrange.show", { name: title })} />
         )}
       </div>
     </div>

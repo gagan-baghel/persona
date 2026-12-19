@@ -1314,8 +1314,19 @@ func TestFoldInitializeInstructions(t *testing.T) {
 		t.Fatal(rerr)
 	}
 	instructions := res.(map[string]any)["instructions"].(string)
-	if !strings.Contains(instructions, foldSearchTool) || !strings.Contains(instructions, foldCallTool) {
-		t.Fatalf("folded initialize instructions must guide meta-tool use: %s", instructions)
+	if !strings.Contains(instructions, foldSearchTool) || !strings.Contains(instructions, foldCallTool) || !strings.Contains(instructions, foldCallInstructionExample) {
+		t.Fatalf("folded initialize instructions must guide meta-tool use with example: %s", instructions)
+	}
+
+	sotaBody := []byte(`{"folding":true,"sota_surface":true,"tool_language":"en","tools":[{"name":"ask_user"}]}`)
+	installFoldRecorder(t, sotaBody, nil)
+	res, rerr = handle(context.Background(), "test", request{JSONRPC: "2.0", ID: json.RawMessage(`1`), Method: "initialize", Params: json.RawMessage(`{"protocolVersion":"2025-06-18"}`)})
+	if rerr != nil {
+		t.Fatal(rerr)
+	}
+	sotaInstructions := res.(map[string]any)["instructions"].(string)
+	if !strings.Contains(sotaInstructions, foldCallInstructionExample) {
+		t.Fatalf("SOTA initialize instructions must include canonical example: %s", sotaInstructions)
 	}
 
 	legacyBody := foldReplyBody(t, "r", false, foldMainLikeTools())
@@ -1325,9 +1336,72 @@ func TestFoldInitializeInstructions(t *testing.T) {
 		t.Fatal(rerr)
 	}
 	legacyInstructions := res.(map[string]any)["instructions"].(string)
-	if strings.Contains(legacyInstructions, foldUsageInstruction) {
-		t.Fatalf("non-fold initialize must not carry the fold usage sentence: %s", legacyInstructions)
+	if strings.Contains(legacyInstructions, foldUsageInstruction) || strings.Contains(legacyInstructions, foldCallInstructionExample) {
+		t.Fatalf("non-fold initialize must not carry the fold usage sentence or example: %s", legacyInstructions)
 	}
+}
+
+func TestFoldCallNormalizesPascalCaseWrapperKeys(t *testing.T) {
+	t.Setenv("PERSONA_ASSISTANT", "1")
+	tools := foldMainLikeTools()
+	tools = append(tools, foldNodeTool{Name: "todo_create", Description: "Create.", InputSchema: json.RawMessage(`{"type":"object","properties":{"title":{"type":"string"}}}`), DeferLoading: true})
+	body := foldReplyBody(t, "r", true, tools)
+
+	t.Run("accepts Name and ToolName with object or JSON-string Arguments", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			args map[string]any
+		}{
+			{"Name + object Arguments", map[string]any{"Name": "todo_create", "Arguments": map[string]any{"title": "ok"}}},
+			{"ToolName + object Arguments", map[string]any{"ToolName": "todo_create", "Arguments": map[string]any{"title": "ok"}}},
+			{"Name + JSON string Arguments", map[string]any{"Name": "todo_create", "Arguments": `{"title":"ok"}`}},
+			{"ToolName + JSON string Arguments", map[string]any{"ToolName": "todo_create", "Arguments": `{"title":"ok"}`}},
+			{"Name + null Arguments", map[string]any{"Name": "todo_create", "Arguments": nil}},
+			{"matching name and ToolName with matching arguments", map[string]any{"name": "todo_create", "ToolName": "todo_create", "arguments": map[string]any{"title": "ok"}, "Arguments": `{"title":"ok"}`}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				rec := installFoldRecorder(t, body, []byte(`{"content":[{"type":"text","text":"created"}]}`))
+				res, rerr := handle(context.Background(), "test", foldCallRequest(t, foldCallTool, tc.args))
+				if rerr != nil {
+					t.Fatalf("unexpected rpc error: %+v", rerr)
+				}
+				text, isError := foldResultText(t, res)
+				if isError || text != "created" {
+					t.Fatalf("unexpected result: isError=%v text=%q", isError, text)
+				}
+				calls := rec.callRequests()
+				if len(calls) != 1 || calls[0]["name"] != "todo_create" {
+					t.Fatalf("unexpected forwarded calls: %+v", calls)
+				}
+			})
+		}
+	})
+
+	t.Run("rejects conflicting keys, invalid Arguments strings, extra keys, and lowercase string arguments", func(t *testing.T) {
+		for _, tc := range []struct {
+			name, want string
+			args       map[string]any
+		}{
+			{"conflicting name and ToolName", "conflicting top-level tool name keys", map[string]any{"name": "todo_create", "ToolName": "other", "arguments": map[string]any{}}},
+			{"conflicting Name and ToolName", "conflicting top-level tool name keys", map[string]any{"Name": "todo_create", "ToolName": "other", "Arguments": map[string]any{}}},
+			{"conflicting arguments and Arguments", "conflicting top-level arguments keys", map[string]any{"name": "todo_create", "arguments": map[string]any{"title": "a"}, "Arguments": `{"title":"b"}`}},
+			{"invalid Arguments JSON string", "Arguments string must decode to a JSON object", map[string]any{"ToolName": "todo_create", "Arguments": "{bad"}},
+			{"non-object Arguments JSON string", "Arguments string must decode to a JSON object", map[string]any{"ToolName": "todo_create", "Arguments": `["x"]`}},
+			{"extra illegal top-level key", `unexpected top-level keys ["Extra"]`, map[string]any{"ToolName": "todo_create", "Arguments": map[string]any{"title": "ok"}, "Extra": true}},
+			{"lowercase string arguments stays rejected", "arguments must be a JSON object", map[string]any{"name": "todo_create", "arguments": `{"title":"ok"}`}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				rec := installFoldRecorder(t, body, nil)
+				_, rerr := handle(context.Background(), "test", foldCallRequest(t, foldCallTool, tc.args))
+				if rerr == nil || rerr.Code != -32602 || !strings.Contains(rerr.Message, tc.want) {
+					t.Fatalf("rerr = %+v, want -32602 containing %q", rerr, tc.want)
+				}
+				if len(rec.callRequests()) != 0 {
+					t.Fatal("rejected envelope must not reach the node")
+				}
+			})
+		}
+	})
 }
 
 // --- Matrix 9 (quantitative): Main catalog fixture replay. ---

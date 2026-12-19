@@ -2723,8 +2723,9 @@ data class ExtensionAuthStatus(
 )
 
 /**
- * What an auth.step prompt shows: device_code, qr, or loopback_oauth. Absent (or empty in Go) means fields to fill. A
- * value this app does not know decodes to Unknown with the raw value, and encodes back as it came.
+ * What an auth.step prompt shows: device_code, qr, loopback_oauth, or fixed-path oauth2. Absent (or empty in Go)
+ * means fields to fill. A value this app does not know decodes to Unknown with the raw value, and encodes back as it
+ * came.
  */
 @Serializable(with = ExtensionAuthPromptKindSerializer::class)
 sealed interface ExtensionAuthPromptKind {
@@ -2733,17 +2734,19 @@ sealed interface ExtensionAuthPromptKind {
     data object DeviceCode : ExtensionAuthPromptKind { override val raw: String = "device_code" }
     data object Qr : ExtensionAuthPromptKind { override val raw: String = "qr" }
     data object LoopbackOauth : ExtensionAuthPromptKind { override val raw: String = "loopback_oauth" }
+    data object Oauth2 : ExtensionAuthPromptKind { override val raw: String = "oauth2" }
 
     /** A value this app does not know, kept as it came. */
     data class Unknown(override val raw: String) : ExtensionAuthPromptKind
 
     companion object {
-        val ALL: List<ExtensionAuthPromptKind> = listOf(ExtensionAuthPromptKind.DeviceCode, ExtensionAuthPromptKind.Qr, ExtensionAuthPromptKind.LoopbackOauth)
+        val ALL: List<ExtensionAuthPromptKind> = listOf(ExtensionAuthPromptKind.DeviceCode, ExtensionAuthPromptKind.Qr, ExtensionAuthPromptKind.LoopbackOauth, ExtensionAuthPromptKind.Oauth2)
 
         fun of(raw: String): ExtensionAuthPromptKind = when (raw) {
             "device_code" -> ExtensionAuthPromptKind.DeviceCode
             "qr" -> ExtensionAuthPromptKind.Qr
             "loopback_oauth" -> ExtensionAuthPromptKind.LoopbackOauth
+            "oauth2" -> ExtensionAuthPromptKind.Oauth2
             else -> ExtensionAuthPromptKind.Unknown(raw)
         }
     }
@@ -2764,8 +2767,8 @@ object ExtensionAuthPromptKindSerializer : KSerializer<ExtensionAuthPromptKind> 
 }
 
 /**
- * Opaque CSRF state returned on a loopback_oauth prompt and echoed back on the loopback callback. It encodes as the
- * bare string.
+ * Opaque CSRF state returned on a browser OAuth prompt and echoed back on the callback. It encodes as the bare
+ * string.
  */
 @Serializable
 @JvmInline
@@ -2774,16 +2777,16 @@ value class ExtensionAuthPromptState(val raw: String) {
 }
 
 /**
- * auth.step: step "" starts over; values are the fields of the step before; callback_url is an optional loopback HTTP
- * callback URL offered by a client that supports loopback_oauth.
+ * auth.step: step "" starts over; values are the fields of the step before; callback_url is an optional host-provided
+ * fixed OAuth redirect URI or an explicit client loopback callback.
  */
 @Serializable
 data class ExtensionAuthStepParams(
     val step: String = "",
     val values: Map<String, String>? = null,
     /**
-     * Optional loopback HTTP callback URL (http://127.0.0.1:<port>/..., http://localhost:<port>/..., or
-     * http://[::1]:<port>/...) for loopback_oauth.
+     * Optional host-provided HTTPS or local loopback fixed OAuth redirect URI, or an explicit loopback HTTP callback
+     * for loopback_oauth.
      */
     @SerialName("callback_url") val callbackUrl: String? = null,
 )
@@ -2799,19 +2802,20 @@ data class ExtensionAuthField(
 /**
  * auth.step's answer, the connectors' Prompt: fields to fill, a device code (url to open, user_code to enter), a QR
  * code (url, scanned with another app), loopback_oauth (url to open in the browser and opaque state checked on
- * callback), or done. For device_code and qr the app asks the same step again (no values) every interval seconds.
+ * callback), or done. For device_code, qr and oauth2 the app asks the same step again (no values) every interval
+ * seconds.
  */
 @Serializable
 data class ExtensionAuthPrompt(
     val step: String? = null,
     val fields: List<ExtensionAuthField>? = null,
     /**
-     * Absent or empty: fields to fill; device_code; qr; loopback_oauth.
+     * Absent or empty: fields to fill; device_code; qr; loopback_oauth; oauth2.
      */
     val kind: ExtensionAuthPromptKind? = null,
     val url: String? = null,
     /**
-     * Opaque state for loopback_oauth, echoed on the loopback callback and verified before submitting the
+     * Opaque state for loopback_oauth or oauth2, echoed on the callback and verified before submitting the
      * authorization code.
      */
     val state: ExtensionAuthPromptState? = null,

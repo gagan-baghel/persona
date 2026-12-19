@@ -20,10 +20,21 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/platform/platformtest"
 	w "github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connector"
+	"github.com/nwverse/persona/server/internal/connectorwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/kb"
 	"github.com/nwverse/persona/server/internal/modapi"
+	"github.com/nwverse/persona/server/internal/proto"
 )
+
+type draftServiceKBSource struct{ name string }
+
+func (s draftServiceKBSource) Name() string                                        { return s.name }
+func (s draftServiceKBSource) Chats(context.Context, int) ([]kb.SourceChat, error) { return nil, nil }
+func (s draftServiceKBSource) Messages(context.Context, kb.SourceChat, string, int) ([]kb.SourceMessage, string, bool, error) {
+	return nil, "", false, nil
+}
+func (s draftServiceKBSource) Download(context.Context, string, string) error { return nil }
 
 type draftServiceMemStore struct {
 	platformtest.MemStore
@@ -814,8 +825,122 @@ func TestServiceDraftUnreadSentLedgerFailsClosedOnHistoryAndStyle(t *testing.T) 
 	if !strings.Contains(user, "Project partner.") {
 		t.Errorf("chat summary should still be present:\n%s", user)
 	}
-	if strings.Contains(user, "Potentially AI-sent turn") {
-		t.Errorf("unverified history/style leaked when sent_as_user ledger errored:\n%s", user)
+	// Rule A5: unread ledger keeps style strictly fail-closed while allowing untagged factual ExtraHistory.
+	if strings.Contains(user, "<owner-style-samples-") || strings.Contains(user, "## User's own recent replies in this chat") {
+		t.Errorf("style samples leaked when sent_as_user ledger errored:\n%s", user)
+	}
+	if !strings.Contains(user, "## Earlier messages in this same conversation (from knowledge base)") ||
+		!strings.Contains(user, "Potentially AI-sent turn that cannot be verified") ||
+		strings.Contains(user, "[Sent by Persona") {
+		t.Errorf("unread ledger should retain untagged factual ExtraHistory without Persona tags:\n%s", user)
+	}
+}
+
+func TestServiceDraftProvenanceDecouplingEndToEnd(t *testing.T) {
+	svc, kbStore, st, capLLM := newDraftServiceHarness(t, "Alex", "zh-Hans", "收到，我看下。", w.InboxConfig{})
+	eng := &kb.Engine{Store: kbStore}
+	now := time.Now().UTC().Truncate(time.Minute)
+
+	if _, err := eng.Ingest(t.Context(), draftServiceKBSource{name: "lark"}, kb.SourceChat{
+		ID: "f_e2e_m3a", Name: "Taylor", Kind: "dm",
+	}, []kb.SourceMessage{
+		{ID: "om_h_2", At: now.Add(-35 * time.Minute), Text: "好的，下午我发你链接", Mine: true},
+		{ID: "om_h_3", At: now.Add(-30 * time.Minute), Text: "行，先这样定了", Mine: true},
+		{ID: "om_p_ack", At: now.Add(-16 * time.Minute), Text: "收到", Mine: true},
+		{ID: "om_h_ack", At: now.Add(-15 * time.Minute), Text: "收到", Mine: true},
+		{ID: "om_p_drift", At: now.Add(-12 * time.Minute), Text: "您好，我这边已经为您同步最新结论（附说明）", Mine: true},
+		{ID: "om_p_bot", At: now.Add(-10 * time.Minute), SenderID: "u_bot", SenderName: "PersonaBot", Text: "机器人已汇总最新单据状态", Mine: false},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	st.mu.Lock()
+	st.sentRows = []db.SentAsUser{
+		{
+			ID: 1, At: now.Add(-16 * time.Minute), Connector: "lark",
+			Target: json.RawMessage(`{"chat":"f_e2e_m3a"}`), Text: "收到",
+			MessageRef: "om_p_ack", OriginKind: connectorwire.SentOriginInboxAgent, Authored: proto.SentAuthoredModel,
+		},
+		{
+			ID: 2, At: now.Add(-12 * time.Minute), Connector: "lark",
+			Target: json.RawMessage(`{"chat":"f_e2e_m3a"}`), Text: "您好，我这边已经为您同步最新结论",
+			MessageRef: "om_p_drift", OriginKind: connectorwire.SentOriginMain, Authored: proto.SentAuthoredModel,
+		},
+		{
+			ID: 3, At: now.Add(-10 * time.Minute), Connector: "larkcli",
+			Target: json.RawMessage(`{"chat":"f_e2e_m3a","identity":"bot"}`), Text: "机器人已汇总最新单据状态",
+			MessageRef: "om_p_bot", OriginKind: connectorwire.SentOriginLeader,
+		},
+		{
+			ID: 4, At: now.Add(-5 * time.Minute), Connector: "lark",
+			Target: json.RawMessage(`{"chat":"f_e2e_m3a"}`), Text: "刚发出的未归档跟进通知",
+			MessageRef: "om_unarch_e2e", OriginKind: connectorwire.SentOriginInboxAgent, Authored: proto.SentAuthoredModel,
+		},
+		{
+			ID: 5, At: now.Add(-4 * time.Minute), Connector: "lark",
+			Target: json.RawMessage(`{"chat":"f_e2e_m3a"}`), Text: "失败未送达的草稿",
+			MessageRef: "om_failed_e2e", OriginKind: connectorwire.SentOriginInboxAgent, LetThrough: json.RawMessage(`{"outcome":"failed_or_unknown"}`),
+		},
+	}
+	st.mu.Unlock()
+
+	code, body := seedAndDraft(t, svc, st, "UTC", &assistant.InboxItem{
+		ID:        "lark:f_e2e_m3a:1",
+		Source:    "lark",
+		Kind:      assistant.KindDM,
+		Title:     "Taylor",
+		Sender:    "Taylor",
+		Preview:   "最新状态麻烦再确认下？",
+		Context:   "[10:00] Taylor：最新状态麻烦再确认下？",
+		Last:      "m_last",
+		UpdatedAt: now,
+		Tier:      assistant.TierAction,
+		Lark:      &assistant.InboxLark{FeedID: "f_e2e_m3a"},
+	}, "")
+	if code != http.StatusOK {
+		t.Fatalf("POST /draft = %d: %s", code, body)
+	}
+	capLLM.mu.Lock()
+	user := capLLM.user
+	capLLM.mu.Unlock()
+
+	// 1. Primary owner-style-samples block keeps pure human "收到" + other human lines, excludes drifted Persona & bot sends!
+	_, afterStyle, hasStyle := strings.Cut(user, "\n<owner-style-samples-")
+	if !hasStyle {
+		t.Fatalf("missing <owner-style-samples-...> block:\n%s", user)
+	}
+	styleBlock := strings.Split(afterStyle, "</owner-style-samples-")[0]
+	for _, wantStyle := range []string{"收到", "好的，下午我发你链接", "行，先这样定了"} {
+		if !strings.Contains(styleBlock, wantStyle) {
+			t.Errorf("owner-style-samples block missing pure human sample %q:\n%s", wantStyle, styleBlock)
+		}
+	}
+	for _, forbiddenStyle := range []string{"已经为您同步最新结论", "机器人已汇总", "未归档跟进通知"} {
+		if strings.Contains(styleBlock, forbiddenStyle) {
+			t.Errorf("owner-style-samples block leaked Persona text %q:\n%s", forbiddenStyle, styleBlock)
+		}
+	}
+
+	// 2. Factual ExtraHistory carries ID-attributed Persona user/bot turns + unarchived Persona send, zero duplicates, no failed row!
+	for _, wantHist := range []string{
+		"[Sent by Persona · inbox_agent · user]：收到",
+		"我：收到",
+		"[Sent by Persona · main · user]：您好，我这边已经为您同步最新结论（附说明）",
+		"[Sent by Persona · leader · bot]：机器人已汇总最新单据状态",
+		"[Sent by Persona · inbox_agent · user]：刚发出的未归档跟进通知",
+	} {
+		if !strings.Contains(user, wantHist) {
+			t.Errorf("ExtraHistory missing %q:\n%s", wantHist, user)
+		}
+	}
+	if strings.Count(user, "已经为您同步最新结论") != 1 {
+		t.Errorf("drifted Persona send duplicated in user prompt:\n%s", user)
+	}
+	if strings.Count(user, "机器人已汇总最新单据状态") != 1 {
+		t.Errorf("bot Persona send duplicated in user prompt:\n%s", user)
+	}
+	if strings.Contains(user, "失败未送达的草稿") {
+		t.Errorf("failed_or_unknown send leaked into user prompt:\n%s", user)
 	}
 }
 

@@ -201,10 +201,6 @@ func gatewayQuotaModel(s *proto.Session) string {
 	return sessionQuotaModel(s, false)
 }
 
-func accountQuotaEvidence(s *proto.Session, now time.Time) bool {
-	return accountQuotaEvidenceFor(s, now, false)
-}
-
 func accountQuotaEvidenceFor(s *proto.Session, now time.Time, multiModel bool) bool {
 	return !s.Archived && !s.IsDeleted() &&
 		s.Agent != "agy" && !proto.IsAgyAccountLauncher(s.Launcher) && s.TurnErrorKind == proto.TurnErrorUsageLimit && s.TurnError != "" &&

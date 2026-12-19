@@ -226,6 +226,9 @@ describe("分步登录", () => {
     const rows = ["101", "010", "101"];
     expect(stepView({ step: "credentials", fields: [{ name: "phone", label: "手机号" }] })).toBe("fields");
     expect(stepView({ kind: "device_code", user_code: "ABCD-1234" })).toBe("device_code");
+    expect(stepView({ kind: "oauth2", url: "https://example.com/authorize", state: "synthetic-state" })).toBe("oauth2");
+    expect(isPolledStep({ kind: "oauth2", url: "https://example.com/authorize", state: "synthetic-state" })).toBe(true);
+    expect(stepView({ kind: "oauth2", url: "https://example.com/authorize" })).toBe("unsupported");
     expect(stepView({ kind: "qr", url: "https://example.com/q", qr: { size: 3, rows } })).toBe("qr");
     expect(stepView({ kind: "qr", url: "https://example.com/q" })).toBe("qr_link");
     expect(stepView({ kind: "qr", qr: { size: 0, rows: [] } })).toBe("unsupported");

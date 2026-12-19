@@ -243,8 +243,9 @@ test('failed refreshes preserve the last good models and concurrent refreshes sh
 
   f.mode('silent-exit')
   t.mock.timers.tick(100)
-  assert.deepEqual(await f.list(), initial)
-  assert.deepEqual(await f.list(), initial)
+  assert.deepEqual(await f.list(), initial, 'past the TTL the last good models answer at once')
+  await until('the background refresh fails', () => f.failures.length === 1)
+  assert.deepEqual(await f.list(), initial, 'a failed background refresh keeps the last good models')
   assert.deepEqual(f.calls(), ['good', 'silent-exit'])
   assert.deepEqual(f.advertised(), initial.models.map((model) => model.id))
 
@@ -303,6 +304,27 @@ test('automatic retries back off to a ceiling and resume their normal cadence af
   assert.deepEqual(f.calls(), ['silent-exit', 'stderr', 'recovered', 'good'])
 })
 
+test('an expired catalog answers at once while discovery refreshes it in the background (#35382)', { timeout: 5000 }, async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: 10_000 })
+  const f = runtimeFixture(t, 'good', { catalogTtlMs: 100, modelsTimeoutMs: 2000 })
+  await f.hello
+  const initial = await f.list()
+
+  f.mode('hang')
+  t.mock.timers.tick(100)
+  const begun = performance.now()
+  assert.deepEqual(await f.list(), initial)
+  assert.ok(performance.now() - begun < 1000, 'the first lookup past the TTL must not wait for agy models')
+  await until('the background discovery started', () => existsSync(f.started))
+  assert.deepEqual(await f.list(), initial, 'lookups while the refresh runs keep answering the last good models')
+  assert.deepEqual(f.calls(), ['good', 'hang'])
+
+  await until('the background discovery times out', () => f.failures.length === 1, 4000)
+  assert.deepEqual(await f.list(), initial, 'a failed background refresh keeps the last good models')
+  assert.deepEqual(f.calls(), ['good', 'hang'], 'the failure backs off instead of starting another discovery')
+  await waitForProbeExit(f.started)
+})
+
 test('a failed channel probe serves its own last good catalog', { timeout: 5000 }, async (t) => {
   t.mock.timers.enable({ apis: ['Date'], now: 10_000 })
   const f = runtimeFixture(t, 'good', { catalogTtlMs: 100 })
@@ -340,6 +362,7 @@ test('cached native models still require an available proxy during discovery bac
   f.mode('silent-exit')
   t.mock.timers.tick(100)
   assert.deepEqual(await f.list(), initial)
+  await until('the background refresh fails', () => f.failures.length === 1)
 
   available = false
   await assert.rejects(f.list(), /configured native AGY proxy is unavailable/)

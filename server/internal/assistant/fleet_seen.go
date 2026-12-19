@@ -255,7 +255,7 @@ func recordSessionSeenAt(s *Service, ctx context.Context, machine, session strin
 }
 
 func markArchivedSessionRead(s *Service, ctx context.Context, row proto.Session) {
-	for _, id := range archiveread.ReceiptIDs(row, archiveSessionOf(row)) {
+	for _, id := range archiveread.ReceiptIDs(row, archiveread.SessionIDOf(row)) {
 		recordSessionSeenAt(s, ctx, row.MachineID, id, row.UpdatedAt)
 	}
 }

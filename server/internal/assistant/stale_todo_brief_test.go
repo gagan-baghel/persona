@@ -11,16 +11,6 @@ import (
 	"github.com/nwverse/persona/server/internal/i18n"
 )
 
-func installBriefStaleTodo(s *Service, task Todo) {
-	s.todos.mu.Lock()
-	defer s.todos.mu.Unlock()
-	if s.todos.todos == nil {
-		s.todos.todos = map[string]*Todo{}
-	}
-	s.todos.todos[task.ID] = &task
-	s.todos.loaded = true
-}
-
 func briefStaleTimePtr(at time.Time) *time.Time { return &at }
 
 func TestBriefStaleTodoUsesConfiguredThresholdAndSwitch(t *testing.T) {
@@ -36,7 +26,7 @@ func TestBriefStaleTodoUsesConfiguredThresholdAndSwitch(t *testing.T) {
 		v.StaleTodoOwnerAfterMinutes = &[]int{10080}[0]
 	})
 	at := now.Add(-25 * time.Hour)
-	installBriefStaleTodo(e.s, Todo{ID: "todo_brief_configured", Title: "Configured", CreatedAt: at, UpdatedAt: at})
+	installStaleTestTodo(e.s, Todo{ID: "todo_brief_configured", Title: "Configured", CreatedAt: at, UpdatedAt: at})
 
 	dirs, _ := e.s.briefDirections(ctx, now, i18n.ZhHans, testWeb)
 	if len(dirs) != 1 || len(dirs[0].Waits) != 1 || dirs[0].Waits[0].TodoID != "todo_brief_configured" {
@@ -63,7 +53,7 @@ func TestBriefDirectionsListsOnlyLongStaleUnplannedTodos(t *testing.T) {
 		if mutate != nil {
 			mutate(&task)
 		}
-		installBriefStaleTodo(e.s, task)
+		installStaleTestTodo(e.s, task)
 	}
 	put("todo_brief_24h", "One day old", 25*time.Hour, nil)
 	put("todo_brief_72h", "Three days old", 73*time.Hour, nil)

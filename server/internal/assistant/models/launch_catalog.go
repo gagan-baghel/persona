@@ -718,10 +718,6 @@ func deferUnhealthyPolicy(ctx context.Context) deferUnhealthySpec {
 	return v
 }
 
-func deferUnhealthy(ctx context.Context) bool {
-	return deferUnhealthyPolicy(ctx).active()
-}
-
 // FixedQuotaRefusal keeps the fixed task diagnostic after a failed health probe.
 func (c *Component) FixedQuotaRefusal(ctx context.Context, machine string, fixed bool, err error) error {
 	if name := HealthBlockedLauncher(err); fixed && name != "" {

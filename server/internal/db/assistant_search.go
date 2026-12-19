@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -607,6 +608,79 @@ func (d *DB) SearchAssistantItems(ctx context.Context, machines, sessions, words
 			WHERE role IN ('user', 'assistant')
 			  AND (machine_id, session_id) IN (SELECT * FROM unnest($1::text[], $2::text[]))`+match+`
 		) m WHERE n <= $3 ORDER BY ts DESC NULLS LAST, seq DESC, item_id DESC`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []SearchHitRow
+	for rows.Next() {
+		var r SearchHitRow
+		var ts *time.Time
+		if err := rows.Scan(&r.MachineID, &r.SessionID, &r.Seq, &r.ItemID, &r.Role, &ts, &r.Body, &r.Hits); err != nil {
+			return nil, err
+		}
+		if ts != nil {
+			r.TS = *ts
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+const maxSearchAnyTerms = 8
+
+// SearchAssistantItemsAny returns messages of the given conversations whose folded text matches at least one
+// of terms (already folded, deduplicated and capped at maxSearchAnyTerms). Within each conversation, messages
+// matching more distinct terms rank first (newest first on ties), returning at most perConversation rows per
+// conversation. Used as a bounded OR-recall fallback by semantic/BM25F session search when strict-AND yields
+// too few transcript hits.
+func (d *DB) SearchAssistantItemsAny(ctx context.Context, machines, sessions, terms []string, perConversation int) ([]SearchHitRow, error) {
+	if len(machines) == 0 || len(machines) != len(sessions) || len(terms) == 0 || perConversation <= 0 {
+		return nil, nil
+	}
+	seen := make(map[string]bool, len(terms))
+	clean := make([]string, 0, min(len(terms), maxSearchAnyTerms))
+	for _, t := range terms {
+		if t == "" || seen[t] {
+			continue
+		}
+		seen[t] = true
+		clean = append(clean, t)
+		if len(clean) >= maxSearchAnyTerms {
+			break
+		}
+	}
+	if len(clean) == 0 {
+		return nil, nil
+	}
+	args := make([]any, 0, 3+len(clean))
+	args = append(args, machines, sessions, perConversation)
+	var conds []string
+	var scoreTerms []string
+	for _, t := range clean {
+		args = append(args, t)
+		p := fmt.Sprintf("strpos(folded, $%d) > 0", len(args))
+		conds = append(conds, p)
+		scoreTerms = append(scoreTerms, "CASE WHEN "+p+" THEN 1 ELSE 0 END")
+	}
+	query := `WITH matched AS (
+			SELECT machine_id, session_id, seq, item_id, role, ts, body,
+				(` + strings.Join(scoreTerms, " + ") + `) AS match_count
+			FROM assistant_search_items
+			WHERE role IN ('user', 'assistant')
+			  AND (machine_id, session_id) IN (SELECT * FROM unnest($1::text[], $2::text[]))
+			  AND (` + strings.Join(conds, " OR ") + `)
+		), ranked AS (
+			SELECT machine_id, session_id, seq, item_id, role, ts, body, match_count,
+				row_number() OVER (PARTITION BY machine_id, session_id ORDER BY match_count DESC, ts DESC NULLS LAST, seq DESC, item_id DESC) AS n,
+				count(*) OVER (PARTITION BY machine_id, session_id) AS hits
+			FROM matched
+		)
+		SELECT machine_id, session_id, seq, item_id, role, ts, body, hits
+		FROM ranked
+		WHERE n <= $3
+		ORDER BY match_count DESC, ts DESC NULLS LAST, seq DESC, item_id DESC`
+	rows, err := d.pool.Query(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}

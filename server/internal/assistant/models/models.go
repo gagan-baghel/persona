@@ -12,6 +12,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/dispatchcap"
 	"github.com/nwverse/persona/server/internal/assistant/launcherlist"
 	"github.com/nwverse/persona/server/internal/assistant/models/fallback"
+	"github.com/nwverse/persona/server/internal/assistant/models/staleread"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -453,8 +454,8 @@ func ModelRecordID(p ModelPurpose) string {
 type modelsState struct {
 	Mu sync.Mutex `json:"-"` // one change of the configuration at a time (and the test stores without compare-and-set)
 
-	secret *secretkey.Box // secret.key; a key made for this run only in tests
-	quotas quotaCache     // the launchers' quota, kept a minute (models_quota.go)
+	secret *secretkey.Box              // secret.key; a key made for this run only in tests
+	quotas staleread.Cache[quotaEntry] // the launchers' quota (models_quota.go)
 
 	CacheMu          sync.Mutex                        `json:"-"`
 	CacheAt          map[string]time.Time              `json:"-"`

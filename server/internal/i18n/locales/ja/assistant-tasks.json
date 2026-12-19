@@ -140,6 +140,7 @@
   "admission_memory_ambiguous": "このコンピューターのメモリー値が欠落しているか判別できません。",
   "admission_memory": "空きメモリーは {available} しかなく、上限 {limit} を下回っています。",
   "admission_memory_reserve": "空きメモリーは {available} です。{limit} の確保分と最近開始したセッションの予約 {reserved} を差し引くと、このセッション（{budget}）に必要な領域がありません。",
+  "admission_host_memory": "ホストまたは親環境の利用可能メモリは残り {available} で、凍結しきい値 {limit} を下回っています。新しい開始は回復まで待機します。",
   "admission_slots": "現在のメモリー、CPU、ディスク、スワップの余裕では、このコンピューターに {workload} タスクの空きスロットがありません。",
   "admission_procs": "claude プロセスが既に {count} 個実行中で、上限 {limit} に達しています。",
   "admission_procs_scoped": "実行中の claude プロセスは既に上限 {limit} に達しています。",

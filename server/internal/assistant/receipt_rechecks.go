@@ -7,6 +7,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/assistant/scheduledrun"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
+	"github.com/nwverse/persona/server/internal/assistant/task/taskapp/roundbind"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -81,15 +82,15 @@ func (s *Service) runReconnectEndRecheck(ctx context.Context, w schedule.Delayed
 }
 
 // verifyReconnectRows checks that every row in a reconnect batch has a readable, closed, non-awaiting transcript
-// on connection connAt (allowing aborted non-runnable stopped children when a live peer exists) and picks the
-// representative session. On read failure it returns retry=true (and when scheduleOnReadFail is true, persists a
-// batch ReconnectConfirm recheck).
+// on connection connAt (an interrupted one only once another link of its task stands for its round:
+// roundbind.RoundProofs) and picks the representative session. On read failure it returns retry=true (and when
+// scheduleOnReadFail is true, persists a batch ReconnectConfirm recheck).
 func (s *Service) verifyReconnectRows(ctx context.Context, machine string, connAt time.Time, rows []proto.Session, scheduleOnReadFail bool) (rep proto.Session, retry, ok bool) {
 	gen, curConn := s.machineProofEpoch(machine)
-	if !connAt.IsZero() && !curConn.Equal(connAt) {
+	if !connAt.IsZero() && !curConn.Equal(connAt) || len(rows) == 0 {
 		return proto.Session{}, false, false
 	}
-	livePeer, prev := hasLivePeer(rows), s.fleetPrevious(machine)
+	ends, interrupted, prev := map[string]string{}, map[string]bool{}, s.fleetPrevious(machine)
 	for _, row := range rows {
 		items, read := s.lastTurnItems(ctx, machine, row.SessionID)
 		if !read {
@@ -102,18 +103,32 @@ func (s *Service) verifyReconnectRows(ctx context.Context, machine string, connA
 			return proto.Session{}, false, false
 		}
 		_, closed := turnEndForSession(row, items)
-		interrupted := closed && taskapp.TurnEndInterrupted(items)
-		if !closed || taskTurnAwaitingAnswer(items) || interrupted && !(livePeer && taskapp.NonRunnableStoppedChild(row)) {
-			return proto.Session{}, false, false
-		}
-		if interrupted || taskapp.ProvenStoppedRow(row) || row.Status == proto.StatusUnknown {
-			s.noteProofRowAt(row, curConn, gen, interrupted)
-		}
-		if p, present := prev[row.SessionID]; !present && scheduleOnReadFail || present && p.Status == proto.StatusWorking {
+		ends[row.SessionID], interrupted[row.SessionID] = roundbind.RoundEnd(items), closed && taskapp.TurnEndInterrupted(items)
+		if p, present := prev[row.SessionID]; !closed || taskTurnAwaitingAnswer(items) || !present && scheduleOnReadFail || present && p.Status == proto.StatusWorking {
 			return proto.Session{}, false, false
 		}
 	}
-	rep, ok = taskapp.SelectRepresentativeSession(rows, func(c proto.Session) bool { return !taskapp.ProvenStoppedRow(c) })
+	t, _ := s.taskOf(ctx, machine, rows[0].SessionID)
+	p := roundbind.NewRoundProofs(rows, s.roundLink(ctx, t), func(c proto.Session) (bool, bool, string) {
+		return !interrupted[c.SessionID], interrupted[c.SessionID], ends[c.SessionID]
+	})
+	for _, row := range rows {
+		aborted := interrupted[row.SessionID]
+		if aborted && !p.Releasable(row) {
+			return proto.Session{}, false, false
+		}
+		if aborted || taskapp.ProvenStoppedRow(row) || row.Status == proto.StatusUnknown {
+			s.noteProofRowAt(row, curConn, gen, aborted, ends[row.SessionID])
+		}
+	}
+	if p.Holds(rows) { // the task's links outside the batch, on any computer, as listed and proven now, may stand for it
+		raw := s.taskAgentsIn(ctx, t, machineSessions{})
+		all := roundbind.WithRows(rows, currentTaskAgents(raw, supersededAgents(t, raw)))
+		if _, q := s.proveStoppedRound(ctx, t, all); q.Holds(rows) {
+			return proto.Session{}, false, false
+		}
+	}
+	rep, ok = roundbind.SelectRankedSession(rows, p.Rank)
 	return rep, false, ok
 }
 

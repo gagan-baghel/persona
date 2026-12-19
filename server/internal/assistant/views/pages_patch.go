@@ -339,16 +339,6 @@ func (c *pagePatchWrite) writePagePatch(ctx context.Context, st PageStore, p *db
 	return assistantwire.ToolJSON(out)
 }
 
-func (c *Component) appendReading(ctx context.Context, st PageStore, input db.NewAssistantPageReading) (string, error) {
-	row, _, err := st.AddAssistantPageReading(ctx, input)
-	if err != nil {
-		return "", PageWriteError(err)
-	}
-	c.PageReadingWritten(ctx, row)
-	c.pageWritten(row)
-	return assistantwire.ToolJSON(map[string]any{"id": row.ID, "version": row.Version, "updated_at": row.ContentAt, "reading": true})
-}
-
 func patchReading(rawWatch, rawReading json.RawMessage) (json.RawMessage, error) {
 	if !HasNonNullJSON(rawReading) {
 		return nil, nil

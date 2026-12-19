@@ -241,7 +241,7 @@ func (s *Service) placeholderTargetState(ctx context.Context, t Todo, last proto
 			expected++
 		}
 	}
-	active := s.proveStoppedAgents(ctx, currentTaskAgents(fresh, gone))
+	active := s.proveStoppedAgents(ctx, t, currentTaskAgents(fresh, gone))
 	if expected == 0 || len(active) != expected {
 		return proto.Session{}, placeholderDefer
 	}

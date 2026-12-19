@@ -121,6 +121,59 @@ export function contextMeter(tokens: number, window: number, t: (key: string) =>
   return window > 0 ? label.replace('{percent}', String(Math.min(100, Math.round(tokens * 100 / window)))) : label;
 }
 
+/** Keeps a gateway's reported model owner distinct from the model ID and connection name (#34895). */
+export function formatModelSourceDetail(
+  ownedBy: string | undefined,
+  detail: string,
+  formatOwner: (owner: string) => string
+): string {
+  const clean = (ownedBy || '').trim();
+  const trimmedDetail = (detail || '').trim();
+  if (!clean) return trimmedDetail;
+  const label = formatOwner(clean).trim();
+  if (!label) return trimmedDetail;
+  return trimmedDetail ? label + ' · ' + trimmedDetail : label;
+}
+
+export interface SearchableModelCatalogEntry {
+  readonly id: string;
+  readonly name: string;
+  readonly resolved?: string;
+  readonly aliases?: readonly string[];
+  readonly description?: string;
+  readonly ownedBy?: string;
+}
+
+/** Case-insensitive multi-word AND match across model fields, reported owner, and provider name (#34895). */
+export function matchesModelCatalogQuery(
+  entry: SearchableModelCatalogEntry,
+  providerName: string,
+  query: string
+): boolean {
+  const cleanQuery = (query || '').trim().toLowerCase();
+  if (!cleanQuery) return true;
+  const words = cleanQuery.split(/\s+/).filter((w: string) => !!w);
+  if (words.length === 0) return true;
+  const parts: string[] = [
+    entry.name || '',
+    entry.id || '',
+    entry.resolved || '',
+    entry.description || '',
+    entry.ownedBy || '',
+    providerName || ''
+  ];
+  if (entry.aliases) {
+    for (let i = 0; i < entry.aliases.length; i += 1) {
+      parts.push(entry.aliases[i]);
+    }
+  }
+  const haystack = parts.join(' ').toLowerCase();
+  for (let i = 0; i < words.length; i += 1) {
+    if (!haystack.includes(words[i])) return false;
+  }
+  return true;
+}
+
 export interface SessionModelFacts {
   picked: string;
   launcher: string;

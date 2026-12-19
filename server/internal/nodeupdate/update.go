@@ -28,7 +28,8 @@ import (
 )
 
 const (
-	MaxSize        = 256 << 20
+	// MaxSize bounds staged node executables; 512 MiB gives headroom above personad-linux-amd64 (~260 MiB).
+	MaxSize        = 512 << 20
 	MaxChunk       = proto.UploadChunkBytes
 	UploadTTL      = 10 * time.Minute
 	ConfirmTimeout = 3 * time.Minute

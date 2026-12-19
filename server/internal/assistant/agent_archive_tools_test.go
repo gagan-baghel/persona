@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/archiveread"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -124,7 +125,7 @@ func TestAgentArchiveDiscoveredCodexGuards(t *testing.T) {
 			var row proto.Session
 			blockedDiscoveredCodex(&row)
 			edit(&row)
-			if !agentArchiveBusy(row) {
+			if !archiveread.ArchiveBusy(row) {
 				t.Fatal("blocked session lost archive protection")
 			}
 		})

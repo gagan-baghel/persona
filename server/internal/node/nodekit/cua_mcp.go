@@ -704,15 +704,23 @@ func cuaMCPToolResult(tool string, raw json.RawMessage) (*proto.ComputerResult, 
 		return nil, nil, fmt.Errorf("cua-driver %s: %s", tool, FirstLine(msg))
 	}
 
+	// Newer Cua Driver releases answer list_windows, list_apps and similar tools with a prose summary in the text
+	// block and the JSON only in structuredContent, so prose text still takes the structured JSON as Output (and
+	// keeps the prose as Text); JSON text stays the Output as before.
 	out := &proto.ComputerResult{}
 	trimmed := strings.TrimSpace(text.String())
+	structured := bytes.TrimSpace(res.StructuredContent)
+	hasStructured := len(structured) > 0 && string(structured) != "null"
 	switch {
 	case trimmed != "" && json.Valid([]byte(trimmed)):
 		out.Output = json.RawMessage(trimmed)
 	case trimmed != "":
 		out.Text = text.String()
-	case len(bytes.TrimSpace(res.StructuredContent)) > 0 && string(bytes.TrimSpace(res.StructuredContent)) != "null":
-		out.Output = json.RawMessage(bytes.TrimSpace(res.StructuredContent))
+		if hasStructured {
+			out.Output = json.RawMessage(structured)
+		}
+	case hasStructured:
+		out.Output = json.RawMessage(structured)
 	}
 	return out, rawImg, nil
 }

@@ -251,8 +251,9 @@ test('Part B4/C/D: 4-locale key parity, Mate X7 polish, ArkTS warning fixes, and
   assert.match(wireSrc, /export interface MeetingBooking/);
 
   const knowledgeSrc = readFileSync(resolve(etsRoot, 'components/KnowledgeWorkspacePage.ets'), 'utf8');
-  assert.match(knowledgeSrc, /MeetingsBookingSection\(\{/);
-  assert.match(knowledgeSrc, /isMeetingsJoinSupported\(this\.model\.features\)/);
+  assert.match(knowledgeSrc, /this\.meetingsBookingInteractivePanel\(\)/);
+  const coordSrc = readFileSync(resolve(etsRoot, 'models/MeetingsSessionCoordinator.ets'), 'utf8');
+  assert.match(coordSrc, /isMeetingsJoinSupported\(model\.features\)/);
 
   const viewCardSrc = readFileSync(resolve(etsRoot, 'components/AssistantViewCard.ets'), 'utf8');
   assert.match(viewCardSrc, /hasDuplicateLeadingHeaderTitle/);

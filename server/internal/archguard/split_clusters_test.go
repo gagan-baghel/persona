@@ -1,6 +1,7 @@
 package archguard
 
 import (
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -209,10 +210,13 @@ var movedClusters = []struct {
 	// pre-execution read-only command classifier, plan-then mode validation and the per-command Check* family), the
 	// former node/vizguard micro-package (fail-closed visualization fragment path/symlink/extension/size checks), and
 	// the node root's pure secret-redaction engine (secgate.SecretScrubber). The root keeps the *Node-coupled secret
-	// staging, browser/computer fill wiring and thin scrub entry points. The node root command-gate rule engine and the
-	// Codex sandbox guard stay in the root for now: they close over the Lark gate shim (a would-be secgate→larkgate
-	// import cycle) and the Codex launch wiring, and move with the W8-2b boundary work. The automatic export check
-	// locks every secgate export out of the root.
+	// staging, browser/computer fill wiring and thin scrub entry points. W8-2b-1 #33387 moved the inbox read-only Bash
+	// four-layer classifier (L0 precheck, mvdan AST whitelist, command/subcommand allowlists, operand and recursive
+	// credential scans) into secgate behind the InboxBashHost / InboxGateVerdict port; the root keeps the thin
+	// *Node adapter that binds real path/secret predicates and maps the precomputed Lark verdict. The node root
+	// command-gate rule engine and the Codex sandbox guard stay in the root for now: they close over the Lark gate
+	// shim (a would-be secgate→larkgate import cycle) and the Codex launch wiring, and move with later W8-2b
+	// boundary work. The automatic export check locks every secgate export out of the root.
 	{"node", "node/secgate", nil, nil},
 	// The ego browser program moved whole into the optional computer-use module (W8-2a #33387): browser.go and the
 	// browser_cookies/fill family now live in modules/computer-use/nodebrowser, behind the strongly typed
@@ -240,6 +244,13 @@ var movedClusters = []struct {
 	// additionally locks the module's Service/Status/WrapInput entry points out of the root.
 	{"node", "modules/screen-share/nodescreen", []string{"screen.go", "screenhelper.go", "screenlogin.go",
 		"screenx264.go", "rfbinput.go", "phonescreen.go"}, nil},
+	// The Feishu BotMux terminal-host cluster moved whole into the optional engines-extra module (W8-2b-2 #33387): the
+	// CLI observe/dashboard/trigger host, the owner bots.json scan and the structured-turns cache/fetch now live in
+	// modules/engines-extra/botmuxhost behind the strongly typed node/engineport Botmux/BotmuxHost port. The root keeps
+	// hostbotmux_bridge.go (the *Node wiring, rollout thread scan and turn decoration); the exact ".go" basenames do not
+	// match that retained shell. The automatic export check additionally locks the module's Open/FindBin/OwnerCandidates
+	// entry points out of the root, where none of those names is declared.
+	{"node", "modules/engines-extra/botmuxhost", []string{"hostbotmux.go", "hostbotmux_owner.go", "hostbotmux_turns.go"}, nil},
 	// PATH de-duplication/strip (#32493) extracted; toolpath.go stays as the retained root file, so the toolpath prefix is
 	// deliberately not used. W8-1a (#33387) folded the flat node/toolpath micro-package into the coarse
 	// node/workspace domain; the row now locks its exports against node/workspace.
@@ -254,8 +265,9 @@ var movedClusters = []struct {
 	// by W8-1d #33387 (see the node/secgate row above).
 	{"node", "node/localext", nil, nil},
 	// Terminal /model pick (#34244) and Claude session discovery (#32762) extracted from the retained claude root files.
+	// The discovery helpers now share node/mcpcatalog with the startup Persona-MCP recovery state (#35329).
 	{"node", "node/claudemodelpick", nil, nil},
-	{"node", "node/claudediscovery", nil, nil},
+	{"node", "node/mcpcatalog", nil, nil},
 	// Codex Desktop queue/Windows pipe (#32992), in-place rewrite (#32987) and recycled spare (#32756) extracted while the
 	// many retained codex_desktop*.go / codex root files and assistant.go stay as wiring.
 	{"node", "node/codexdesktop", nil, nil},
@@ -430,6 +442,38 @@ var movedClusters = []struct {
 		"approvalJournalKey", "approvalJournalEntry", "approvalJournalOccurrence",
 		"sameApprovalJournalOccurrence", "approvalJournalMatches", "approvalJournalInteraction",
 		"recoveredApprovalOutcome", "consumedContinuationText",
+	}},
+	// The guarded idle-archive clusters (#34788, Lane A4) converged from agent_archive_idle.go into the existing
+	// idleclose library: the live observation fingerprint/book, the re-entry close fence book, the candidate-id and
+	// pure safety predicates, and the pending-audit outbox book plus its merge/same-outcome rules. The root keeps the
+	// *Service orchestration, the persistent settings read/write, HTTP handlers and the to-do/direction lock integration
+	// (lockTodoWritingWithIdleFence, lockTodoWritingForSessions, todoProtectedSessions and the open-responsible-to-do
+	// checks), and the slim idleArchiveAuditBook now composes the three books under its existing mutex. The moved top-level
+	// names follow; idleArchiveAuditBook itself stays in the root as the orchestration struct.
+	{"assistant", "assistant/idleclose", []string{}, []string{
+		"liveIdleFingerprint", "idleArchiveLiveObs", "liveIdleFingerprintOf",
+		"errIdleCloseFenceActive",
+		"sessionCandidateIDs", "sessionHasUnresolvedCard", "sessionBusyForIdleArchive",
+		"liveSessionStatusSafe", "sessionIsConfirmedOffline", "sessionIsExternalOrDesktop",
+		"idleArchivePendingAudit", "idleArchiveAuditMaxEntries",
+		"mergeIdleArchiveAuditEntries", "idleArchiveAuditEntrySameOutcome",
+	}},
+	// The archive record/projection/auto-admission/close-rule clusters (#34788, Lane A5) converged from
+	// agent_archives.go, agent_archive_auto.go, agent_archive_close.go and agent_archive_force.go into the existing
+	// archiveread library: the wire record and its active/persona/busy/split rules, the row/tail/applied projection and
+	// cache construction, the pure to-do link index and auto-archive admission, and the close/unknown-method/refusal-key
+	// and confirmation-safe predicates. The root keeps the HTTP handlers, settings read/write, the *Service
+	// orchestration, the s.todos collection, the archive book and its persistence, and the forceArchiveRefusal error
+	// mapping (which builds root HTTP/i18n errors); agentArchive stays as a type alias to archiveread.Record so the
+	// root's maps and literals keep their spelling. The moved top-level names follow (the (s *Service).sessionLinks
+	// constructor is a receiver method and is not indexed).
+	{"assistant", "assistant/archiveread", []string{}, []string{
+		"agentArchiveBusy", "readOnlyCodexWait", "archiveSessionOf", "archiveTail", "splitTail",
+		"archiveApplied", "archiveRowOf", "archiveRow", "markAgentArchives", "overlayClosedArchive",
+		"lookupArchiveKey", "rowArchive", "tailKeys", "archivedPart", "archiveChangedAt",
+		"nextAgentArchiveChangedAt",
+		"sessionLinks", "sessionClosed", "wakePending", "autoArchivable", "autoArchiveSource",
+		"agentCloseBusy", "isUnknownNodeMethod", "retireRefusalKey", "confirmationArchiveSafe",
 	}},
 	// The Inbox's chat visibility boundary on the model's tool calls (#7891): which source a chat tool reads, the veto
 	// before an Inbox conversation's call and the filter on a global search's or chat list's result. inbox_visibility.go
@@ -1061,7 +1105,11 @@ var movedClusters = []struct {
 	// persona.json manifest) moved to hub/lookupload, a library with no Host. look_uploads.go stays in the root for the
 	// routes, request validation, refusals and filesystem orchestration, and calls the package through its exported
 	// BuildFiles/Render* /MarshalManifest entry points. The row has no file prefix because that file remains; it lists
-	// the top-level names that left under their old names.
+	// the top-level names that left under their old names. Lane H8 then converged the stateless validation, base64
+	// decoding, error mapping, manifest classification and the upload/patch pure planning and frame/color merge into
+	// the same package (Refusal/NewRefusal, Names/Text/ParseColorChoice/DecodeBase64/DecodeAndNormalize/MediaErr,
+	// IsUploadedManifest, PlanUpload/PreparePatch/PatchPlan.Build); the root keeps the HTTP DTOs, locks, byte reads,
+	// disk swaps and broadcasts, plus the lookUploadMaxLooks alias the root test range uses.
 	{"hub", "hub/lookupload", nil, []string{
 		"lookUploadKind", "lookUploadDotSide", "lookUploadSuper", "lookUploadEditDir",
 		"lookUploadSizes", "lookUploadAccent", "lookUploadNeedsYou", "lookUploadDim", "lookUploadZ", "lookUploadWhite",
@@ -1070,6 +1118,11 @@ var movedClusters = []struct {
 		"buildUploadedLookFiles", "addAvatarFiles", "encodeEditFrames", "renderAutoDotState", "renderOwnDotState",
 		"renderDotFrames", "marshalUploadedLookManifest", "scaled", "encodePNG", "lookUploadDot", "withAlpha",
 		"grayOut", "inRoundRect", "segmentDist",
+		// Lane H8: the stateless request/error/manifest rules and the upload/patch planning names that left the root.
+		"lookUploadError", "lookUploadRefusal", "lookUploadNames", "lookUploadText", "parseLookColorChoice",
+		"decodeLookBase64", "decodeAndNormalizeLook", "mapLookMediaErr", "isUploadedManifest",
+		"lookUploadMaxImage", "lookUploadMaxTotalImages", "lookUploadMinSide", "lookUploadMaxName",
+		"lookUploadMaxSub", "lookUploadMaxPixels",
 	}},
 	// The isolated preview-origin pure rules (#34788, Lane H2): target-path validation,
 	// frame-ancestors CSP build/strip, outbound credential/cookie stripping, response framing,
@@ -1229,16 +1282,40 @@ const clusterHint = "put the code in the subpackage instead (docs/server/archite
 // never raise it on its own.
 const nodeChildPackageCeiling = 49
 
-// nodeChildPackages returns the scanned admission packages that are direct children of internal/node. The root
-// package internal/node itself is not counted: only the flat children the micro-package ratchet guards.
+// nodeChildPackages returns the scanned admission packages that are direct children of internal/node:
+// exactly one path segment below the root (internal/node/<domain>). The root package internal/node
+// itself is not counted, and neither is a domain-internal second-level package such as
+// internal/node/secgate/inboxpolicy (three segments): that nested package is measured on its own by
+// the subpackage size guard but is not one of the flat children the micro-package ratchet caps. The
+// admission scan (scanInternalPackages) already yields only this depth; the explicit segment check
+// keeps the helper correct for any inventory it is handed, including the merge-base path list.
 func nodeChildPackages(packages []string) []string {
 	var out []string
 	for _, p := range packages {
-		if strings.HasPrefix(p, "internal/node/") {
+		if strings.HasPrefix(p, "internal/node/") && strings.Count(p, "/") == 2 {
 			out = append(out, p)
 		}
 	}
 	return out
+}
+
+// nodeChildPackageFindings is the pure decision core for the node direct-child ratchet: the static
+// W8-0 ceiling and, when a merge-base count is known, the net-zero gate. It mirrors
+// childCeilingFindings for the assistant/hub roots so the two gates are unit-testable without git.
+func nodeChildPackageFindings(got, ceiling, baseCount int, hasBase bool) []string {
+	var findings []string
+	if got > ceiling {
+		findings = append(findings, fmt.Sprintf("RULE node-child-packages internal/node has %d direct child packages, above the W8-0 ceiling %d: stop adding "+
+			"flat micro-packages; converge into a bounded context or land a coarse domain (workspace/localext/runtime/host) "+
+			"together with the merge of the flat children it replaces (docs/architecture/control-plane-evolution.md section 3, "+
+			"tracking issue #33387 W8-0)", got, ceiling))
+	}
+	if hasBase && got > baseCount {
+		findings = append(findings, fmt.Sprintf("RULE node-child-packages internal/node has %d direct child packages, more than the %d at the merge base: "+
+			"a coarse domain may be added only with the merge/replacement of at least as many flat children, so the net count "+
+			"does not grow (Plan X+ section 3, #33387 W8-0)", got, baseCount))
+	}
+	return findings
 }
 
 // TestNodeFlatMicroPackagesOnlyShrink keeps the node subtree from accumulating more flat micro-packages (Plan X+
@@ -1252,12 +1329,8 @@ func TestNodeFlatMicroPackagesOnlyShrink(t *testing.T) {
 		t.Fatal("no direct child production packages found under internal/node")
 	}
 	t.Logf("internal/node has %d direct child production packages (W8-0 ceiling %d)", len(got), nodeChildPackageCeiling)
-	if len(got) > nodeChildPackageCeiling {
-		t.Errorf("RULE node-child-packages internal/node has %d direct child packages, above the W8-0 ceiling %d: stop adding "+
-			"flat micro-packages; converge into a bounded context or land a coarse domain (workspace/localext/runtime/host) "+
-			"together with the merge of the flat children it replaces (docs/architecture/control-plane-evolution.md section 3, "+
-			"tracking issue #33387 W8-0)", len(got), nodeChildPackageCeiling)
-	}
+	var baseCount int
+	hasBase := false
 	if mergeBase := domainMergeBase(t); mergeBase != "" {
 		baseText, ok := testdataAtBase(t, mergeBase, internalPackagesBaseline)
 		if !ok {
@@ -1271,12 +1344,71 @@ func TestNodeFlatMicroPackagesOnlyShrink(t *testing.T) {
 		for _, row := range baseRows {
 			basePaths = append(basePaths, row.pkg)
 		}
-		baseCount := len(nodeChildPackages(basePaths))
-		if len(got) > baseCount {
-			t.Errorf("RULE node-child-packages internal/node has %d direct child packages, more than the %d at the merge base: "+
-				"a coarse domain may be added only with the merge/replacement of at least as many flat children, so the net count "+
-				"does not grow (Plan X+ section 3, #33387 W8-0)", len(got), baseCount)
+		baseCount = len(nodeChildPackages(basePaths))
+		hasBase = true
+		t.Logf("internal/node has %d direct child packages at merge base %s", baseCount, mergeBase[:12])
+	}
+	for _, finding := range nodeChildPackageFindings(len(got), nodeChildPackageCeiling, baseCount, hasBase) {
+		t.Error(guardDiagnostic(t.Name(), finding,
+			"Converge the new helper into an existing bounded context, or land a coarse domain together with the flat children it folds"))
+	}
+}
+
+// TestNodeChildPackagesDirectOnlyPlanted pins the one-segment definition of
+// nodeChildPackages: internal/node/<domain> counts, a domain's own second-level
+// subpackage (internal/node/<domain>/<child>) does not, and adding a genuine new
+// first-level child still trips both the static ceiling and the merge-base net-zero
+// gate. Reverting the helper to a bare HasPrefix makes the nested-package assertion
+// fail, which is the clamp this guard must not reintroduce.
+func TestNodeChildPackagesDirectOnlyPlanted(t *testing.T) {
+	packages := []string{
+		"internal/node",                           // the root itself is not a child
+		"internal/node/clipshare",                 // first-level domain: counted
+		"internal/node/secgate",                   // first-level coarse domain: counted
+		"internal/node/secgate/inboxpolicy",       // domain-internal second level: not counted
+		"internal/node/secgate/inboxpolicy/queue", // deeper still: not counted
+		"internal/node/toolpath",                  // first-level flat child: counted
+		"internal/nodefoo/clipshare",              // prefix look-alike outside internal/node/: not counted
+		"internal/other/clipshare",                // outside the root: not counted
+	}
+	got := nodeChildPackages(packages)
+	want := []string{"internal/node/clipshare", "internal/node/secgate", "internal/node/toolpath"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("nodeChildPackages = %q, want exactly %q (one segment below internal/node)", got, want)
+	}
+
+	// A healthy domain may split into second-level packages without moving the
+	// direct-child count: 49 first-level domains with an extra nested package stays
+	// at the ceiling and at the merge-base count, so no finding.
+	const ceiling = nodeChildPackageCeiling
+	direct := make([]string, 0, ceiling+1)
+	for i := 0; i < ceiling; i++ {
+		direct = append(direct, fmt.Sprintf("internal/node/domain%02d", i))
+	}
+	withNested := append(append([]string{}, direct...), "internal/node/domain00/inboxpolicy")
+	if findings := nodeChildPackageFindings(len(nodeChildPackages(withNested)), ceiling, ceiling, true); len(findings) != 0 {
+		t.Fatalf("a second-level split under an existing domain must not be clamped, got %q", findings)
+	}
+
+	// A genuinely new first-level child raises the count above both the ceiling and
+	// the merge base and must be blocked.
+	withNewChild := append(append([]string{}, direct...), "internal/node/newmicro")
+	count := len(nodeChildPackages(withNewChild))
+	findings := nodeChildPackageFindings(count, ceiling, ceiling, true)
+	if len(findings) != 2 {
+		t.Fatalf("new first-level child must raise ceiling + net-zero findings, got %q", findings)
+	}
+	joined := strings.Join(findings, "\n")
+	for _, want := range []string{"above the W8-0 ceiling 49", "more than the 49 at the merge base"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("findings %q miss %q", joined, want)
 		}
+	}
+
+	// A ceiling-only breach is still reported when no merge base is known.
+	if f := nodeChildPackageFindings(ceiling+1, ceiling, 0, false); len(f) != 1 ||
+		!strings.Contains(f[0], "above the W8-0 ceiling 49") {
+		t.Fatalf("expected one ceiling finding without a base, got %q", f)
 	}
 }
 

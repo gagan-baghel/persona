@@ -354,6 +354,7 @@ spaces               GET /api/v1/assistant/tracks/{slug}/space-md
 -                    GET /api/v1/assistant/watches
 assistant.start_defaults GET /api/v1/assistant/worker-presets
 -                    GET /api/v1/auth/extension-loopback/{token}
+-                    GET /api/v1/auth/oauth/callback
 -                    GET /api/v1/auth/password/state
 -                    GET /api/v1/auth/readonly-sessions
 -                    GET /api/v1/auth/tokens
@@ -1196,6 +1197,7 @@ notify               POST /api/v1/notify
 push.grading         POST /api/v1/push/grading/preview
 -                    POST /api/v1/push/web/{device}/test
 -                    POST /api/v1/recordings/{id}/ask
+-                    POST /api/v1/recordings/{id}/audio/complete
 -                    POST /api/v1/recordings/{id}/followup
 -                    POST /api/v1/recordings/{id}/handoff
 -                    POST /api/v1/recordings/{id}/just-me
@@ -1245,6 +1247,7 @@ agents.control       POST /api/v1/sessions/{mid}/{sid}/seen
 -                    POST /api/v1/sessions/{mid}/{sid}/share-preview
 -                    POST /api/v1/sessions/{mid}/{sid}/start/continue
 -                    POST /api/v1/sessions/{mid}/{sid}/unarchive
+-                    POST /api/v1/sessions/{mid}/{sid}/unread-delivery
 agents.control       POST /api/v1/sessions/{mid}/{sid}/unread-promote
 -                    POST /api/v1/settings/spending-cap/reset
 -                    POST /api/v1/skills/import
@@ -1514,6 +1517,7 @@ push.grading         PUT /api/v1/push/grading/layer
 -                    PUT /api/v1/push/ln-mode
 -                    PUT /api/v1/push/web/{device}
 -                    PUT /api/v1/read-settings
+-                    PUT /api/v1/recordings/day-audio-upload
 -                    PUT /api/v1/recordings/{id}
 -                    PUT /api/v1/recordings/{id}/attendance
 -                    PUT /api/v1/recordings/{id}/audio

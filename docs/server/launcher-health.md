@@ -409,6 +409,69 @@ remote, preventing the same path on another host from being selected. The Hub do
 target node resolves the path and the existing directory probe verifies it before selection or start. When the source
 workspace's Git remote is readable and a mapping exists, that path is tried before ordinary home re-homing for movable work.
 
+### Optional external memory signals
+
+The external signal paths belong to the **node**, not the Hub. A working computer reads its own files during the
+regular 10-second resource sample and sends a small summary in `MetricSample.external`; the Hub consumes the already
+retained in-memory sample and never opens those paths. Older nodes omit the field and keep the existing fail-open
+behavior. No path, host name or producer is built into the server.
+
+On each node, `PERSONA_EXTERNAL_SIGNAL_CONFIG` names a trusted local JSON file (version 1). Inject it through the
+node service environment, for example a systemd drop-in (`Environment=`) or launchd `EnvironmentVariables`; it is read when a sample is
+collected, so path changes do not require a node restart:
+
+```json
+{"version": 1,
+ "heavy_jobs_path": "/run/persona/heavy-jobs.json",
+ "heavy_jobs_ramp_seconds": 90,
+ "host_memory_path": "/run/persona/host-memory.json"}
+```
+
+The Hub-side `external_signals` map is keyed by computer id and carries the enable switch, freshness limits and the
+host freeze threshold:
+
+```json
+{"external_signals": {"machine-id": {
+  "enabled": true,
+  "heavy_jobs_max_age_seconds": 180,
+  "host_memory_min_available_bytes": 3221225472,
+  "host_memory_max_age_seconds": 30
+}}}
+```
+
+A heavy-jobs document has a sample timestamp and a `jobs` array:
+
+```json
+{"sample_unix": 1766078400, "jobs": [
+  {"id": "external-build-1", "state": "running", "started_unix": 1766078370,
+   "peak_bytes": 8589934592, "realized_memory_bytes": 2147483648, "ramp_seconds": 90}
+]}
+```
+
+`peak_bytes` (or `peak_memory_bytes` / `expected_peak_bytes`) is the expected peak. When a current/realized value is
+present (`realized_bytes`, `realized_memory_bytes`, `current_memory_bytes` or `used_memory_bytes`), the un-realized
+remainder `peak - realized` is reserved, capped by the same time-based ramp remainder so a static `realized_bytes: 0`
+cannot double-count memory already visible to the OS for the whole freshness window. Without a realized value, the
+reservation starts at the full peak at `started_unix` (or `started_at`, RFC3339) and decays linearly to zero over
+`ramp_seconds`; the job is ignored after that window because the ordinary resource sample should already include it. A per-job `ramp_seconds` overrides the node default. Repeated
+job ids are counted once. Only empty, `starting`, `admitted`, `active` and `running` states count; `done: true` and
+every unknown/terminal state are ignored. A start more than 60 seconds in the future (for example a millisecond
+timestamp in a seconds field) invalidates that job's reservation rather than pinning the full peak; smaller clock
+skew is clamped to age zero.
+
+The host-memory document carries `available_bytes` (or `available_memory_bytes` / `mem_available_bytes`) and the same
+sample timestamp fields. The Hub freezes new starts when a fresh node summary is strictly below
+`host_memory_min_available_bytes`, until a later sample recovers; this applies regardless of `dynamic_slots` mode.
+Equality passes and a zero threshold disables the freeze. Sample time comes from `sample_unix`, `timestamp_unix`,
+`updated_unix`, `sample_at`, `updated_at`, `timestamp`, or the file's modification time when none is present.
+
+Signal and node-config documents are capped at 1 MiB; signal files must be regular files and node-config paths must be
+absolute without `..`. Zero durations select 180 seconds for Hub heavy freshness, 90 seconds for the node ramp and 30
+seconds for Hub host freshness; configured ages may be up to 24 hours. Missing, unreadable, malformed, oversized or
+future-dated documents produce no node summary. At the Hub, stale summaries add no heavy reservation and never freeze
+admission. The admission decision resolves one external reading per fresh metric sample and reuses it for the hard
+memory and dynamic-slot lines; no file I/O or signal parsing happens under the admission lock.
+
 ### Time windows (#26889)
 
 Off by default. `windows` on the setting (every computer) or in `machines.<id>` (one computer) adds local-time

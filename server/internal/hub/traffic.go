@@ -120,7 +120,7 @@ func (h *Hub) flushTraffic(now time.Time, stop bool) {
 	}
 	h.traffic.mu.Unlock()
 	for key, row := range rows {
-		h.logf("traffic minute=%s identity=%s registration=%s platform=%s source=%s platform_basis=%s source_basis=%s route=%q event=%s action=%s status=%d count=%d body_bytes=%d max_body_bytes=%d elapsed_ms=%d", key.minute.Format(time.RFC3339), key.identity, key.registration, key.platform, key.source, key.platformBasis, key.sourceBasis, key.route, key.event, key.action, key.status, row.count, row.bytes, row.maxBytes, row.elapsedMS)
+		h.logf("INFO traffic minute=%s identity=%s registration=%s platform=%s source=%s platform_basis=%s source_basis=%s route=%q event=%s action=%s status=%d count=%d body_bytes=%d max_body_bytes=%d elapsed_ms=%d", key.minute.Format(time.RFC3339), key.identity, key.registration, key.platform, key.source, key.platformBasis, key.sourceBasis, key.route, key.event, key.action, key.status, row.count, row.bytes, row.maxBytes, row.elapsedMS)
 	}
 }
 

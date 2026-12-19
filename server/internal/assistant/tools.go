@@ -38,6 +38,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/ownerwords/source"
 	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/assistant/pushgrade"
+	"github.com/nwverse/persona/server/internal/assistant/reqbody"
 	"github.com/nwverse/persona/server/internal/assistant/requestrole"
 	"github.com/nwverse/persona/server/internal/assistant/rolepipeline"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
@@ -315,6 +316,9 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 	case "task_decided":
 		return s.toolTaskDecided(ctx, machine, self, args) // task_decided.go
 	case "task_review":
+		if norm, err := reqbody.FoldIDAlias(args, "todo_id", "id"); err == nil {
+			args = norm
+		}
 		res, err := s.toolTaskReview(ctx, self, args) // supervise_review.go
 		if err == nil {
 			var a struct {
@@ -618,6 +622,7 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 			Machine                      string                `json:"machine"`
 			SessionID                    string                `json:"session_id"`
 			Text                         string                `json:"text"`
+			Effort                       string                `json:"effort"`
 			Message                      json.RawMessage       `json:"message"`
 			InboxItem                    string                `json:"inbox_item"`
 			// DismissNotice: close a notice that Enter only closes (no options) before sending; any other dialog
@@ -640,6 +645,12 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		}
 		if err := json.Unmarshal(args, &a); err != nil {
 			return "", fmt.Errorf("arguments: %w", err)
+		}
+		if a.Effort, err = agentwait.ValidateEffortValue(a.Effort); err != nil {
+			return "", err
+		}
+		if a.Effort != "" && a.CommunicationScope != nil {
+			return "", errors.New("effort cannot be combined with communication_scope")
 		}
 		if strings.TrimSpace(a.Text) == "" && len(a.Message) != 0 {
 			var message string
@@ -701,6 +712,14 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		}
 		if strings.TrimSpace(a.Text) == "" {
 			return "", fmt.Errorf("text is empty")
+		}
+		if a.Effort != "" {
+			if self != "" && !s.custodyAuthorize(ctx, machine, self, am.ID, c.SessionID, runSpace(c), custody.ActionModes()).Allows() {
+				return "", errors.New("effort on agent_send requires main, space lead, or supervisor custody; use agent_modes instead")
+			}
+			if err := agentwait.ValidateSendEffort(c, agentLabel(c), am.Name, a.Effort, a.Resume, stoppedAgent(c), exitText(a.Text)); err != nil {
+				return "", err
+			}
 		}
 		var handoff *preparedHandoff
 		if a.Handoff != nil {
@@ -814,6 +833,9 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 			}
 		}
 		summary := agentLabel(c) + " · " + am.Name + "\n\n" + a.Text
+		if a.Effort != "" {
+			summary = fmt.Sprintf("%s · %s [effort: %s]\n\n%s", agentLabel(c), am.Name, a.Effort, a.Text)
+		}
 		if resume != "" { // the phone says it resumes the agent, and why
 			summary = s.resumeNote(ctx, c, am, resume) + "\n\n" + a.Text
 		}
@@ -886,6 +908,16 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		if internalDelegation && !ownedFollowUp && !s.sameOwnerInternalAgentSend(ctx, machine, self, am, c) {
 			rollbackResume()
 			return "", errors.New("the Agent's workspace or privacy space changed; nothing was sent")
+		}
+		if a.Effort != "" {
+			if self != "" && !s.custodyAuthorize(ctx, machine, self, am.ID, c.SessionID, runSpace(c), custody.ActionModes()).Allows() {
+				rollbackResume()
+				return "", errors.New("the Agent's custody changed while permission was pending; nothing was sent")
+			}
+			if err := agentwait.ValidateSendEffort(c, agentLabel(c), am.Name, a.Effort, a.Resume, stoppedAgent(c), exitText(a.Text)); err != nil {
+				rollbackResume()
+				return "", err
+			}
 		}
 		if source.InboxItem != "" {
 			if err := s.checkExistingTaskInbox(self, source, inboxTodo); err != nil {
@@ -969,24 +1001,92 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 				Deliverables: handoff.Deliverables, OpenRisks: handoff.OpenRisks,
 			})
 		}
-		// The user's attachments, copied to the agent's computer when it is another one: the text ends with them, the
-		// pictures in the <attached_images> block a picture sent straight to the agent ends with (#2437).
+		priorEffort, priorPending := agentwait.PriorEffortSnapshot(c)
+		effortNote, effortMutated, effortQueued := "", false, false
+		pollEffortTarget := func(pctx context.Context) (proto.Session, error) {
+			_, cur, perr := s.findAgentFor(pctx, machine, self, am.ID, c.SessionID, custody.ActionSend())
+			return cur, perr
+		}
+		revalidateEffortTarget := func(rctx context.Context) error {
+			am, c, err = s.findAgentFor(rctx, machine, self, am.ID, c.SessionID, custody.ActionSend())
+			if err != nil {
+				return err
+			}
+			if c.Assistant || c.SourceKind != "" && (c.Capabilities == nil || !c.Capabilities.Send) || stoppedAgent(c) || c.Status == proto.StatusOffline {
+				return errors.New("the Agent changed while updating effort; nothing was sent")
+			}
+			if err = s.externalSessionRefusal(rctx, self, am, c); err != nil {
+				return err
+			}
+			if self != "" && !s.custodyAuthorize(rctx, machine, self, am.ID, c.SessionID, runSpace(c), custody.ActionModes()).Allows() {
+				return errors.New("the Agent's custody changed while updating effort; nothing was sent")
+			}
+			if (ownedFollowUp && !s.ownedAgentFollowUp(rctx, machine, self, am, c)) || (internalDelegation && !ownedFollowUp && !s.sameOwnerInternalAgentSend(rctx, machine, self, am, c)) {
+				return errors.New("the Agent's supervision, workspace, or privacy space changed while updating effort; nothing was sent")
+			}
+			return nil
+		}
+		compensateEffort := func(sendErr error, unknown bool) error {
+			if !effortMutated || sendErr == nil {
+				return sendErr
+			}
+			latest := c
+			if cur, curErr := pollEffortTarget(context.WithoutCancel(ctx)); curErr == nil {
+				latest = cur
+			}
+			return agentwait.CompensateSendEffort(ctx, func(callCtx context.Context, p map[string]any, out any) error {
+				return s.call(callCtx, am.ID, DeviceSessionModes, p, out)
+			}, latest, priorEffort, priorPending, a.Effort, effortQueued, stoppedAgent(latest), sendErr, unknown)
+		}
+		if agentwait.NeedsEffortApply(c, a.Effort) {
+			mctx, mcancel := context.WithTimeout(ctx, agentModesWait)
+			effortNote, effortMutated, effortQueued, err = agentwait.ApplySendEffort(mctx, func(callCtx context.Context, p map[string]any, out any) error {
+				return s.call(callCtx, am.ID, DeviceSessionModes, p, out)
+			}, c, agentLabel(c), am.Name, a.Effort)
+			mcancel()
+			if err != nil {
+				rollbackResume()
+				return "", task.sendFailed(ctx, s, err)
+			}
+			if effortMutated {
+				s.logf("agent_send %s on %s: effort %s (from %s)", short(c.SessionID), am.ID, a.Effort, short(self))
+				if effortQueued {
+					settled, werr := agentwait.WaitPendingEffort(ctx, pollEffortTarget, stoppedAgent, a.Effort, agentwait.EffortPendingWait, agentwait.EffortPendingPoll)
+					if werr == nil {
+						effortQueued = false
+						werr = agentwait.CheckSettledEffort(settled, a.Effort)
+					}
+					if werr != nil {
+						rollbackResume()
+						return "", task.sendFailed(ctx, s, compensateEffort(werr, false))
+					}
+					effortNote = fmt.Sprintf(" Effort set to %s.", a.Effort)
+				}
+				if err = revalidateEffortTarget(ctx); err != nil {
+					rollbackResume()
+					return "", task.sendFailed(ctx, s, compensateEffort(err, false))
+				}
+			}
+		}
+		// Copy attachments to the target computer when remote; images end in <attached_images> (#2437).
 		params := sendParams(c.SessionID, text, a.DismissNotice)
-		params["steer"] = true // agent_send interjections steer a running turn mid-turn instead of waiting in a local queue
+		if a.Effort == "" {
+			params["steer"] = true
+		} else {
+			params["wait_for_effort"] = true // hold send until any pending effort switch lands
+		}
 		params["message_source"] = prompts.SentSource(self, text)
 		if me, ok := s.session(ctx, machine, self); ok {
 			// who wrote it: an outside Claude's inbox and the card of a message it holds name them (#25790, #25941, #16407)
 			params["relay_from"], params["relay_from_machine"], params["relay_from_session"], params["relay_from_runtime"] = agentLabel(me), cmp.Or(machine, me.MachineID), self, models.KindName(me.Agent)
 		}
+		// Every agent_send carries a route id: without one its transcript line looks like unmarked local typing.
 		inputID := ""
-		switch {
-		case handoff != nil:
+		nextSendID := func() string { inputID = agentwait.FormatSendMsgID(wait > 0, randomHex(16)); return inputID }
+		if handoff != nil {
 			inputID = handoff.ID
-		case wait > 0:
-			inputID = "wait_" + randomHex(16)
-		default:
-			// Every agent_send carries a route id: without one its transcript line looks like unmarked local typing.
-			inputID = "asend_" + randomHex(16)
+		} else {
+			nextSendID()
 		}
 		params["client_msg_id"] = inputID
 		var handed handedAttachments
@@ -997,6 +1097,7 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		sending, _ := params["text"].(string)
 		sentAt := time.Now()
 		finish := func(sendCtx context.Context, receipt string) (string, error) {
+			receipt += effortNote
 			s.clearSpawnedDone(am.ID, c.SessionID)
 			receipt, err := persistInbox(sendCtx, receipt)
 			if err != nil {
@@ -1034,7 +1135,7 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 			defer cancel()
 			note, err := s.noteAgentSend(lctx, self, am.ID, c.SessionID, "", sending) // more from its task's conversation reopens an accepted task (#6726, #7539)
 			if err != nil {
-				return "", task.sendFailed(ctx, s, err)
+				return "", task.sendFailed(ctx, s, compensateEffort(err, false))
 			}
 			if !note.reopens() && handoff == nil {
 				lctx = ctx
@@ -1051,6 +1152,11 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 			var sent agentSendReply
 			if handoff != nil {
 				err = s.sendTaskHandoff(lctx, handoff, params, &sent)
+			} else if a.Effort != "" {
+				err = agentwait.SendWithEffortWait(lctx, pollEffortTarget, revalidateEffortTarget, func(sctx context.Context, p map[string]any) error {
+					sent = agentSendReply{}
+					return s.call(sctx, am.ID, DeviceSessionSend, p, &sent)
+				}, nextSendID, func(e error) bool { return !sendUnknown(e) && northstar.ErrCode(e) == proto.CodeEffortChangePending }, stoppedAgent, a.Effort, params, agentwait.EffortPendingWait, agentwait.EffortPendingPoll)
 			} else {
 				err = s.call(lctx, am.ID, DeviceSessionSend, params, &sent)
 			}
@@ -1060,9 +1166,9 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 			}
 			if err != nil {
 				if northstar.ErrCode(err) == proto.CodeCompactFailed && !sendUnknown(err) {
-					return "", task.sendFailed(ctx, s, compactFailed(c, am, err, false))
+					return "", task.sendFailed(ctx, s, compensateEffort(compactFailed(c, am, err, false), false))
 				}
-				return "", task.sendFailed(ctx, s, err)
+				return "", task.sendFailed(ctx, s, compensateEffort(err, sendUnknown(err)))
 			}
 			if handoff != nil {
 				return finish(lctx, fmt.Sprintf("Handoff %s confirmed for %s. It is waiting for %s to report the result.",

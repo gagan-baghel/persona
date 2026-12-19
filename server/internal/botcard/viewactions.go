@@ -102,10 +102,14 @@ func PVactTargetKey(t assistantwire.ChatTarget) string {
 // PVactScopeFor builds the signing scope for an answer run, returning nil for /read runs and group/topic runs (any
 // chat/thread ext): this slice emits pvact buttons for owner-DM answers only.
 func PVactScopeFor(key []byte, t assistantwire.ChatTarget, ext map[string]string, read bool) *PVactScope {
-	if read || ext["chat"] != "" || ext["thread"] != "" {
+	if !ownerDMAnswer(ext, read) {
 		return nil
 	}
 	return NewPVactScope(key, t)
+}
+
+func ownerDMAnswer(ext map[string]string, read bool) bool {
+	return !read && ext["chat"] == "" && ext["thread"] == ""
 }
 
 // viewActionRef is the decoded pvact callback envelope. Action is the wire action id; Reply is the bounded reply text;

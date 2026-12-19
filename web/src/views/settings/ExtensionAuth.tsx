@@ -1,3 +1,4 @@
+import { OAuthStep } from "./OAuthStep";
 // An extension's sign-in (#4507, docs/protocol/protocol.md): the "Sign in" group on its detail (state, "Sign in" / "Sign in again",
 // "Sign out") and the dialog of steps the extension's program asks for: fields to fill in, a device code (a link to open,
 // the code to enter, and the link's QR code for another phone), a QR code to scan, or loopback_oauth (automatic
@@ -319,6 +320,7 @@ function SignInFlow({ id, title, flows, onClose, onDone, client }: Parameters<ty
         <p className="flex items-center gap-2 py-6 text-meta text-ink-3"><Spinner size={11} />{t("settings-extensionauth.starting")}</p>
       )}
       {prompt?.hint && <p className="mb-3 text-meta leading-relaxed text-ink-2">{prompt.hint}</p>}
+      {prompt && view === "oauth2" && <OAuthStep prompt={prompt} />}
       {prompt && view === "device_code" && <DeviceCode p={prompt} />}
       {prompt && view === "loopback_oauth" && (
         <div className="flex flex-col gap-3">
