@@ -180,4 +180,9 @@ func TestIdleCompactionHooksVsInTurnCompaction(t *testing.T) {
 	if inTurn.Compaction != nil || inTurn.Status != proto.StatusWorking {
 		t.Fatalf("in-turn compaction altered row: status=%q compaction=%+v", inTurn.Status, inTurn.Compaction)
 	}
+
+	// Nil *Turns receiver must remain safe for PreToolUse and ApplyIdleCompaction.
+	var nilTurns *Turns
+	nilTurns.Record(nodeclient.Request{}, hookwire.Input{HookEventName: "PreToolUse", SessionID: id}, now)
+	nilTurns.ApplyIdleCompaction(&inTurn, time.Time{}, func() bool { return false }, nil, now)
 }

@@ -94,10 +94,13 @@ func ShouldRejudgeTurn(judgedAt time.Time, judgedSkip string, runCurrent bool, p
 
 // DecideRecoveredTurn chooses the reconciliation action when recoverUnjudgedResumed finds that the
 // agent's latest closed turn matches the ledger entry.
-func DecideRecoveredTurn(turnDone, deferred, hasJudgeFailures, hasJudged bool, judgedAt time.Time, judgedSkip string, runCurrent bool, turnAt time.Time, progKind string, progAt time.Time, skipEmpty bool) int {
+func DecideRecoveredTurn(turnDone, turnInterrupted, deferred, hasJudgeFailures, hasJudged bool, judgedAt time.Time, judgedSkip string, runCurrent bool, turnAt time.Time, progKind string, progAt time.Time, skipEmpty bool) int {
 	if !turnDone {
 		if progKind == "done" && progAt.After(turnAt) && skipEmpty {
 			return StoppedResumedAutoFinish
+		}
+		if turnInterrupted {
+			return StoppedResumedWait
 		}
 		return StoppedResumedClear
 	}

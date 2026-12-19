@@ -370,11 +370,13 @@ func (h *Turns) Record(req nodeclient.Request, in hookwire.Input, now time.Time)
 		h.Stop(sid, now)
 		return StopSignature(in.LastAssistantMessage)
 	case "PreToolUse", "PostToolUse", "PostToolUseFailure":
-		h.mu.Lock()
-		if t := h.m[sid]; t != nil {
-			t.idleCompactStart, t.idleCompactEnd = time.Time{}, time.Time{}
+		if h != nil {
+			h.mu.Lock()
+			if t := h.m[sid]; t != nil {
+				t.idleCompactStart, t.idleCompactEnd = time.Time{}, time.Time{}
+			}
+			h.mu.Unlock()
 		}
-		h.mu.Unlock()
 	case "SessionStart":
 		if in.Source == "compact" {
 			h.EndIdleCompact(sid, now)

@@ -989,7 +989,7 @@ func (s *Service) turnAgain(ctx context.Context, t Todo, e taskTurn, last proto.
 	if e.State != turnDone {
 		if progKind == upReportDone && progAt.After(e.At) && autoDoneSkip(current, since, worked) == "" {
 			s.autoFinishTask(current, since, worked)
-		} else {
+		} else if e.State != turnInterrupted {
 			clearSupervisionResumed(ctx, s, current.ID, since, nil)
 		}
 		return
@@ -1593,14 +1593,10 @@ func (s *Service) recoverUnjudgedResumedIn(ctx context.Context, t Todo, curRaw [
 			if e.Silent == "" && !e.Receipt && e.Signal == nil {
 				s.emitNativeInterruptedForTarget(ctx, cur, target, items)
 			}
-			clearSupervisionResumed(ctx, s, cur.ID, maxTime(e.Work, resumedAt), nil)
 			s.markResumedRecovered(ctx, cur.ID, resumedAt)
 		} else if !taskapp.ProvenStoppedRow(target) {
 			_ = s.settleTurn(ctx, target.MachineID, target.SessionID, cur.ID)
-			clearSupervisionResumed(ctx, s, cur.ID, resumedAt, nil)
 			s.markResumedRecovered(ctx, cur.ID, resumedAt)
-		} else if forAccept {
-			s.finishStoppedResumedAccept(ctx, cur, resumedAt, checkWork, progKind, progAt)
 		} else {
 			s.markResumedLooked(cur.ID, resumedAt, targetProof)
 		}
@@ -1614,7 +1610,7 @@ func (s *Service) recoverUnjudgedResumedIn(ctx context.Context, t Todo, curRaw [
 		if e.Judged != nil {
 			jAt, jSkip, runCur = e.Judged.At, e.Judged.Skip, s.judgmentRunCurrent(ctx, cur.ID, e.Judged.Run)
 		}
-		switch roundbind.DecideRecoveredTurn(e.State == turnDone, e.deferredAction() != nil, e.JudgeFailures > 0, e.Judged != nil, jAt, jSkip, runCur, e.At, progKind, progAt, autoDoneSkip(cur, workAt, true) == "") {
+		switch roundbind.DecideRecoveredTurn(e.State == turnDone, e.State == turnInterrupted, e.deferredAction() != nil, e.JudgeFailures > 0, e.Judged != nil, jAt, jSkip, runCur, e.At, progKind, progAt, autoDoneSkip(cur, workAt, true) == "") {
 		case roundbind.StoppedResumedWait:
 			s.markResumedLooked(cur.ID, resumedAt, targetProof)
 		case roundbind.StoppedResumedClear:
@@ -1684,6 +1680,9 @@ func (s *Service) reconcileStoppedResumedForAccept(ctx context.Context, t Todo) 
 		return a.active() && s.tasks.settleTimers[SessionRef{MachineID: s.canonical(a.MachineID), SessionID: a.SessionID}] != nil
 	})
 	s.tasks.mu.Unlock()
+	if e, known := s.turnOf(ctx, t.ID); known && e.State == turnInterrupted && !e.At.Before(resumedAt.Add(-time.Second)) && !(progKind == upReportDone && progAt.After(e.At)) {
+		return t
+	}
 	if settling || timer || !roundbind.CanReconcileStoppedResumed(&resumedAt, heard, progKind, progAt) || s.taskStartOnWay(t.ID) {
 		return t
 	}
