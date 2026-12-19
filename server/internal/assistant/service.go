@@ -456,18 +456,18 @@ type Service struct {
 	settingsAssistCleanup settingsAssistCleanupBook
 	convSpaces            convSpaceBook // conversation_space.go
 
-	trackReg             trackRegistry          // track_registry.go
-	spaceRecs            spaceRecordingBook     // space_recordings.go
-	infoTags             infotagcap.Cache       // info_tag.go
-	infoTagWaiting       infotagwait.Book       // info_use.go
-	captures             captureWork            // capture_sort.go: wakes the loop that sorts quick captures
-	healthTells          healthTellRef
-	spaceFill            spaceBackfill  // conversation_space_backfill.go
-	outcomeLines         outcomeLines   // todo_outcome.go
-	workerOutcomes       workerOutcomes // worker_memory.go
-	conversationWrites   sync.RWMutex
-	interactiveTurnWake  chan struct{}
-	conversationsOut     conversationInflight // conversation_inflight.go
+	trackReg            trackRegistry      // track_registry.go
+	spaceRecs           spaceRecordingBook // space_recordings.go
+	infoTags            infotagcap.Cache   // info_tag.go
+	infoTagWaiting      infotagwait.Book   // info_use.go
+	captures            captureWork        // capture_sort.go: wakes the loop that sorts quick captures
+	healthTells         healthTellRef
+	spaceFill           spaceBackfill  // conversation_space_backfill.go
+	outcomeLines        outcomeLines   // todo_outcome.go
+	workerOutcomes      workerOutcomes // worker_memory.go
+	conversationWrites  sync.RWMutex
+	interactiveTurnWake chan struct{}
+	conversationsOut    conversationInflight // conversation_inflight.go
 
 	// noBackground: there is no background supervisor whatever the setting says, so the main conversation gets its
 	// own tasks' signals. Only the tests of what the main conversation's own supervision does set it; the hub never does.

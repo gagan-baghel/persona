@@ -13,7 +13,7 @@ type AssistantAside struct {
 	Forked   bool
 	MidTurn  bool
 	Record   string
-	Settings bool // the temporary settings-help variant: a narrow tool set and settings-first instructions
+	Settings bool   // the temporary settings-help variant: a narrow tool set and settings-first instructions
 	Message  string // the owner's question, as typed
 }
 

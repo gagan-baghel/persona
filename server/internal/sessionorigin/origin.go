@@ -7,6 +7,16 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
+const (
+	OriginAside          = "aside"
+	OriginSettingsAssist = "settings_assist"
+)
+
+// IsAsideOrigin reports whether a runtime session is a side conversation.
+func IsAsideOrigin(origin string) bool {
+	return origin == OriginAside || origin == OriginSettingsAssist
+}
+
 // Of returns where a runtime session was opened, matching the clients'
 // sessionSource rule. SourceKind describes transport, not pane/host origin.
 // Desktop markers take precedence even when a row also carries a terminal pane.
@@ -45,4 +55,10 @@ func ChatBridge(s proto.Session) bool {
 		return false
 	}
 	return Of(proto.Session{PaneID: session + ":"}) == "feishu" || strings.HasPrefix(session, "bmx-")
+}
+
+// IsSettingsAssistOrigin reports whether a runtime session was started by the
+// settings-only assistant mode. The origin is stored verbatim on the runtime state.
+func IsSettingsAssistOrigin(origin string) bool {
+	return origin == "settings_assist"
 }

@@ -155,7 +155,7 @@ func (s *Component) openAside(ctx context.Context, machine, id string, in asideR
 	// Noted first: should the response be lost, the copy still has a recorded source.
 	s.host.OriginSet(ctx, machine, sideID, origin, id, "")
 	var made asideNodeResult
-	err := s.host.Call(ctx, machine, DeviceAssistantAside, map[string]any{"session_id": id, "new_session_id": sideID, "title": asideTitle(text)}, &made)
+	err := s.host.Call(ctx, machine, DeviceAssistantAside, map[string]any{"session_id": id, "new_session_id": sideID, "title": asideTitle(text), "origin": origin}, &made)
 	if err != nil {
 		var re *rpc.Error
 		if errors.As(err, &re) && re.Code == "aside_unsupported" {

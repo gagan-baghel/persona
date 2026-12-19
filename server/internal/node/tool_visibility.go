@@ -10,6 +10,7 @@ import (
 	"github.com/nwverse/persona/server/internal/node/localext"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/sessionorigin"
 	"github.com/nwverse/persona/server/internal/wireids"
 )
 
@@ -57,7 +58,7 @@ func (n *Node) visibilityEpochLocked() (uint64, bool) {
 }
 
 func (n *Node) normalizeMCPQuery(params assistantwire.MCPToolsQuery) assistantwire.MCPToolsQuery {
-	if params.ToolSet == "" && params.SessionID != "" && n.assistantOrigin(params.SessionID.String()) == originAside {
+	if params.ToolSet == "" && params.SessionID != "" && sessionorigin.IsAsideOrigin(n.assistantOrigin(params.SessionID.String())) {
 		params.ToolSet = asideToolSet
 	}
 	params.ModelSourceKnown, params.ModelSourceRoutine = false, ""

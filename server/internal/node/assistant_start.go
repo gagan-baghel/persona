@@ -29,6 +29,7 @@ import (
 	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/sessionorigin"
 )
 
 const assistantShellReady = "__PERSONA_ASSISTANT_SHELL_READY__"
@@ -267,7 +268,8 @@ func (n *Node) claudeAssistantMCPAndTools(id, cwd string, legacyMCP bool) []stri
 // own): a supervision round (roundToolSet) mounts only Persona's server, which asks the manager for the round's tools,
 // with no extension or other MCP server (--strict-mcp-config) and only the built-ins roundBuiltinTools.
 func (n *Node) claudeAssistantMCPAndToolsFor(id, cwd string, legacyMCP bool, toolSet string) []string {
-	flags, _ := n.claudeAssistantMCPFlags(id, cwd, legacyMCP, toolSet, n.assistantOrigin(id) == originInbox, n.preparedMCPMounts(cwd), false)
+	settingsAssist := sessionorigin.IsSettingsAssistOrigin(n.assistantOrigin(id))
+	flags, _ := n.claudeAssistantMCPFlagsOrigin(id, cwd, legacyMCP, toolSet, n.assistantOrigin(id) == originInbox, settingsAssist, n.preparedMCPMounts(cwd), false)
 	return flags
 }
 
@@ -275,6 +277,11 @@ func (n *Node) claudeAssistantMCPAndToolsFor(id, cwd string, legacyMCP bool, too
 // whole built-in tool set in place of the assistant's list. A guest, a supervision round and an Inbox conversation keep
 // theirs; the MCP servers, permission and deny rules are the same.
 func (n *Node) claudeAssistantMCPFlags(id, cwd string, legacyMCP bool, toolSet string, inbox bool, mounts assistantwire.AssistantMCPMounts, direct bool) ([]string, bool) {
+	settingsAssist := sessionorigin.IsSettingsAssistOrigin(n.assistantOrigin(id))
+	return n.claudeAssistantMCPFlagsOrigin(id, cwd, legacyMCP, toolSet, inbox, settingsAssist, mounts, direct)
+}
+
+func (n *Node) claudeAssistantMCPFlagsOrigin(id, cwd string, legacyMCP bool, toolSet string, inbox, settingsAssist bool, mounts assistantwire.AssistantMCPMounts, direct bool) ([]string, bool) {
 	if isGuest, _, kind, guestTools, _ := n.guestSessionInfo(id, cwd); isGuest { // assistant_guest.go: nothing else of the below
 		st, _ := n.state.get(id)
 		return n.guestMCPAndTools(id, kind, guestTools, meetingWebReadAllowed(kind, st.GuestWebRead), legacyMCP), false
@@ -291,8 +298,12 @@ func (n *Node) claudeAssistantMCPFlags(id, cwd string, legacyMCP bool, toolSet s
 	var allow, deny []string
 	var privateConfig bool
 	builtins := assistantBuiltinTools
-	inbox = toolSet == "" && inbox
-	if toolSet == "" {
+	inbox = toolSet == "" && inbox && !settingsAssist
+	if settingsAssist {
+		// No shell, file, agent, web or skill built-ins and no extension/custom MCP servers. Persona's own MCP server is
+		// the only mount; the manager narrows its tool list and checks every call again.
+		builtins = ""
+	} else if toolSet == "" {
 		if inbox {
 			builtins = assistantInboxBuiltinTools
 		} else if direct {
@@ -320,7 +331,7 @@ func (n *Node) claudeAssistantMCPFlags(id, cwd string, legacyMCP bool, toolSet s
 	}
 	allow = append(allow, healthReportRules(cwd)...) // healthdeny.go
 	toolFlags := []string{"--mcp-config", string(mcp), "--allowedTools", strings.Join(append([]string{n.assistantTools(legacyMCP)}, allow...), ","), "--tools", builtins}
-	if toolSet != "" {
+	if toolSet != "" || settingsAssist {
 		toolFlags = append(toolFlags, "--strict-mcp-config")
 	}
 	// One --disallowedTools with a word per rule (it takes several, up to the next flag): a path may hold a comma.
@@ -559,7 +570,8 @@ func (n *Node) spawnClaudeWith(id, cwd, launcher string, resume, spare bool, rou
 	} else {
 		mounts = n.preparedMCPMounts(cwd)
 		var mcpFlags []string
-		mcpFlags, privateMCP = n.claudeAssistantMCPFlags(id, cwd, legacyMCP, round.toolSet, procOrigin == originInbox, mounts, compaction.direct)
+		mcpFlags, privateMCP = n.claudeAssistantMCPFlagsOrigin(id, cwd, legacyMCP, round.toolSet, procOrigin == originInbox,
+			sessionorigin.IsSettingsAssistOrigin(procOrigin), mounts, compaction.direct)
 		args = append(args, mcpFlags...)
 	}
 	model := resolvedModel

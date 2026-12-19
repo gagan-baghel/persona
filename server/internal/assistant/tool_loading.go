@@ -56,7 +56,8 @@ func (s *Service) withToolFolding(ctx context.Context, self string, scene toolfo
 }
 func (s *Service) loadToolPlan(ctx context.Context, self string, tools []proto.Tool, deferring, folding bool, scene toolfold.Scene) ([]proto.Tool, bool) {
 	if settingsAssistCaller(ctx) || s.isSettingsAssist(ctx, "", self) {
-		tools = filterSettingsAssistTools(tools)
+		// A tiny fixed surface needs no folding or deferred loading; the node launches without ToolSearch.
+		return filterSettingsAssistTools(tools), false
 	}
 	cfg := s.settings(ctx)
 	guide := deferring && cfg.workGuideOn() && toolSetOf(ctx) == ""

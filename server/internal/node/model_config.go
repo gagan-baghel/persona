@@ -17,6 +17,7 @@ import (
 	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/sessionorigin"
 )
 
 // modelExecution is non-secret per-turn execution metadata supplied by the hub.
@@ -259,6 +260,9 @@ func (m modelExecution) checkModel() error {
 func assistantOriginToolPolicy(origin string) string {
 	if origin == originInbox {
 		return origin // each has its own tools: a process started for another must start again
+	}
+	if sessionorigin.IsSettingsAssistOrigin(origin) {
+		return origin // no warm spare or running full-tool process may be reused for settings mode
 	}
 	return ""
 }

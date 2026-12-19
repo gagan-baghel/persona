@@ -120,6 +120,8 @@ type forkOptions struct {
 	// none of the conversation's roles; a turn still running is left out (the copy ends at the last finished one)
 	// instead of refusing the fork.
 	asideOf string
+	// origin is the manager's aside variant (aside or settings_assist) when asideOf is set.
+	origin string
 }
 
 // forkWith is fork with options. midTurn: the copy ends at the last finished turn because one was still running.
@@ -216,8 +218,12 @@ func (n *Node) forkWith(ctx context.Context, id, at string, o forkOptions) (newI
 		// Keep the source's execution settings without making another supervisor or following future main-chat picks.
 		if n.state != nil {
 			mode, effort := n.currentModes(id, m)
+			origin := o.origin
+			if origin == "" {
+				origin = originAside
+			}
 			n.state.put(newID, sessionState{Launcher: st.Launcher, Cwd: st.Cwd, Model: st.Model, ModelFingerprint: st.ModelFingerprint,
-				ModelEffort: st.ModelEffort, ConfigDir: st.ConfigDir, Origin: originAside, OriginKnown: true, SideOf: o.asideOf,
+				ModelEffort: st.ModelEffort, ConfigDir: st.ConfigDir, Origin: origin, OriginKnown: true, SideOf: o.asideOf,
 				AppMode: mode, AppModeExplicit: mode != "", AppEffort: effort, DispatchReadonly: st.DispatchReadonly, MCPPolicy: n.forkMCPPolicy(recorded, st.MCPPolicy, st.Launcher, st.Cwd),
 				StartedAt: time.Now().UTC()})
 		}

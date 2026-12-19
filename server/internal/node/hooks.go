@@ -54,6 +54,9 @@ func (n *Node) handleHookWithResult(ctx context.Context, req sockRequest, owns f
 	toolInput := json.RawMessage(in.ToolInput)
 	ctx = hooks.WithCall(ctx, req)
 	defer n.hookFlights.enter(sid)() // its process waits on this call: not idle (model_restore.go)
+	if in.HookEventName == "PreToolUse" && n.settingsAssistToolDenied(sid, in.ToolName) {
+		return preToolDecision("deny", "settings assistance may use only Persona settings tools"), nil
+	}
 	if decision, blocked := n.dispatchReadonlyDecision(ctx, req, in); blocked {
 		return decision, nil
 	}

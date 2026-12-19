@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/sessionorigin"
 )
 
 // Side chats of assistant conversations (docs/assistant/assistant.md "Side chats"; the manager's aside.go). The owner
@@ -19,8 +20,11 @@ import (
 //     which the manager puts in the first message of a new conversation of the same launcher, then links
 //     (assistant.aside_link). Other runtime engines still use their existing unsupported response.
 
-// originAside is the manager's OriginAside: a side chat of another assistant conversation.
-const originAside = "aside"
+// These are the manager's origin values, shared through sessionorigin.
+const (
+	originAside          = sessionorigin.OriginAside
+	originSettingsAssist = sessionorigin.OriginSettingsAssist
+)
 
 // asideToolSet marks discovery before a new Codex id has reached the manager's origin book. It no longer narrows tools.
 const asideToolSet = "aside"
@@ -34,6 +38,7 @@ type assistantAsideParams struct {
 	SessionID    string `json:"session_id"`     // the conversation the side is opened from (its current segment)
 	NewSessionID string `json:"new_session_id"` // the copy's id for a Claude Code conversation
 	Title        string `json:"title"`          // the copy's name
+	Origin       string `json:"origin"`         // aside or settings_assist; "" keeps ordinary aside
 }
 
 // assistantAsideResult: a copy (SessionID, MidTurn when it ends before a turn still running) or, when the conversation
@@ -64,8 +69,15 @@ func (n *Node) assistantAsideRPC(ctx context.Context, p assistantAsideParams) (a
 	if reason != "" {
 		return assistantAsideResult{}, refusal("aside_unsupported", reason, nil)
 	}
+	origin := p.Origin
+	if origin == "" {
+		origin = originAside
+	}
+	if !sessionorigin.IsAsideOrigin(origin) {
+		return assistantAsideResult{}, refusal("aside_unsupported", "Unknown side-chat origin", nil)
+	}
 	if agent == "claude" {
-		id, midTurn, err := n.forkWith(ctx, parent.SessionID, "", forkOptions{newID: p.NewSessionID, title: strings.TrimSpace(p.Title), asideOf: parent.SessionID})
+		id, midTurn, err := n.forkWith(ctx, parent.SessionID, "", forkOptions{newID: p.NewSessionID, title: strings.TrimSpace(p.Title), asideOf: parent.SessionID, origin: origin})
 		if err == nil {
 			n.notifySessions()
 			return assistantAsideResult{SessionID: id, MidTurn: midTurn, Agent: agent, Parent: parent.SessionID}, nil
@@ -129,10 +141,10 @@ func (n *Node) asideRefusal(s proto.Session) (agent, reason string) {
 	case s.Starting:
 		return "", "This conversation is still starting"
 	}
-	switch n.assistantOrigin(id) {
-	case originInbox:
+	if n.assistantOrigin(id) == originInbox {
 		return "", "An Inbox conversation cannot have a side chat"
-	case originAside:
+	}
+	if sessionorigin.IsAsideOrigin(n.assistantOrigin(id)) {
 		return "", "A side chat cannot have a side chat of its own"
 	}
 	if s.SourceKind == proto.SourceRuntime || n.runtimeAssistant(id) {
@@ -183,7 +195,7 @@ func (n *Node) assistantAsideLinkRPC(_ context.Context, p assistantAsideLinkPara
 	if p.SessionID == "" || p.SideOf == "" || p.SessionID == p.SideOf {
 		return nil, refusal("aside_unsupported", "A side chat and its conversation are needed", nil)
 	}
-	if n.assistantOrigin(p.SessionID) != originAside {
+	if !sessionorigin.IsAsideOrigin(n.assistantOrigin(p.SessionID)) {
 		return nil, refusal("aside_unsupported", "That conversation is not a side chat", nil)
 	}
 	n.markSide(p.SessionID, p.SideOf)
