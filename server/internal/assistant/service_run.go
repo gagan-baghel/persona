@@ -69,6 +69,7 @@ func (s *Service) Run(ctx context.Context) {
 	go s.viewsComp().ViewActionLoop(ctx)   // durable card reply outbox
 	go s.viewsComp().PagesLoop(ctx)        // the taps on pages and the pages' upkeep (views/pages_actions.go)
 	go s.acceptLoop(ctx)                   // "Please verify" cards that did not go out, and reminders each morning (acceptance.go)
+	go s.settingsAssistCleanupLoop(ctx)    // idle temporary settings conversations (settings_assist_cleanup.go)
 	go s.admissionQueueLoop(ctx)           // plan tasks the admission gate parked: timed retries until they start or time out (task_queue.go)
 	go s.placementFallbackLoop(ctx)        // plan tasks waiting for automatic machine placement (placement_queue.go)
 	// The leaders' tasks that got stuck (leader_reports.go).

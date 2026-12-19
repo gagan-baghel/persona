@@ -9,12 +9,43 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/foldadapt"
 	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/toolfold"
 )
 
 // MCP tool folding adapter (#23568): policy in toolfold, proto/high-sensitivity edges in foldadapt, settings builders in settings; explicit tool_folding=false reproduces the legacy marks, and the default is on.
+
+// settingsAssistToolAllow is the whole tool surface of a temporary settings aside. persona_settings carries both
+// reads and approved writes; the two profile tools read model bindings; ask_user_withdraw cancels a pending card;
+// supervision_finish only lets a wake-up close if one is ever routed here. Ordinary aside tools are not inherited.
+var settingsAssistToolAllow = map[string]struct{}{
+	settings.ToolName:     {},
+	"model_profiles_list": {},
+	"model_profile_get":   {},
+	"ask_user_withdraw":   {},
+	"supervision_finish":  {},
+}
+
+func settingsAssistToolAllowed(name string) bool {
+	_, ok := settingsAssistToolAllow[compat.MCPToolIdentity(name)]
+	return ok
+}
+
+func filterSettingsAssistTools(tools []proto.Tool) []proto.Tool {
+	out := make([]proto.Tool, 0, len(tools))
+	for _, tool := range tools {
+		if settingsAssistToolAllowed(tool.Name) {
+			out = append(out, tool)
+		}
+	}
+	return out
+}
+
+func settingsAssistToolRefusal(name string) proto.ToolResult {
+	return proto.TextResult("unknown tool "+name, true)
+}
 
 func (s *Service) withToolLoading(ctx context.Context, self string, tools []proto.Tool, deferring bool) []proto.Tool {
 	out, _ := s.loadToolPlan(ctx, self, tools, deferring, false, toolfold.SceneMain)
@@ -24,6 +55,9 @@ func (s *Service) withToolFolding(ctx context.Context, self string, scene toolfo
 	return s.loadToolPlan(ctx, self, tools, deferring, true, scene)
 }
 func (s *Service) loadToolPlan(ctx context.Context, self string, tools []proto.Tool, deferring, folding bool, scene toolfold.Scene) ([]proto.Tool, bool) {
+	if settingsAssistCaller(ctx) || s.isSettingsAssist(ctx, "", self) {
+		tools = filterSettingsAssistTools(tools)
+	}
 	cfg := s.settings(ctx)
 	guide := deferring && cfg.workGuideOn() && toolSetOf(ctx) == ""
 	cleanRound := guide && s.schedule().CleanRoundSession(self)

@@ -10,10 +10,11 @@ type AssistantAside struct {
 	Parent   string // the conversation it was opened from, by its title ("" when it has none)
 	// Forked: the side is a copy of the conversation, which is above the question; MidTurn: the copy leaves out the
 	// turn the conversation was answering. Otherwise Record is the read-only record of it, or "" when none was read.
-	Forked  bool
-	MidTurn bool
-	Record  string
-	Message string // the owner's question, as typed
+	Forked   bool
+	MidTurn  bool
+	Record   string
+	Settings bool // the temporary settings-help variant: a narrow tool set and settings-first instructions
+	Message  string // the owner's question, as typed
 }
 
 // RenderAssistantAside is assistant/aside.

@@ -31,6 +31,8 @@ type Starts struct {
 	// id is not known until its start answers, so the node's first tool discovery under it arrives before the origin
 	// book has that id (aside_policy.go).
 	aside map[string]map[string]int
+	// asideSettings marks the subset of aside starts using the narrow settings tool surface.
+	asideSettings map[string]map[string]int
 	// pageRoutines correlates fresh page-routine starts with their first node discovery.
 	pageRoutines PageRoutineStartBook
 }
@@ -115,6 +117,15 @@ func (b *Starts) Count(machine string) int {
 // release function. A runtime picks its side's session id, so the manager cannot note it before assistant.send answers;
 // this record is what lets the first discovery under that id name its source instead of failing closed.
 func (b *Starts) BeginAside(machine, parent string) func() {
+	return b.beginAside(machine, parent, false)
+}
+
+// BeginSettingsAside is BeginAside for the temporary settings-help variant.
+func (b *Starts) BeginSettingsAside(machine, parent string) func() {
+	return b.beginAside(machine, parent, true)
+}
+
+func (b *Starts) beginAside(machine, parent string, settings bool) func() {
 	if machine == "" || parent == "" {
 		return func() {}
 	}
@@ -126,6 +137,15 @@ func (b *Starts) BeginAside(machine, parent string) func() {
 		b.aside[machine] = map[string]int{}
 	}
 	b.aside[machine][parent]++
+	if settings {
+		if b.asideSettings == nil {
+			b.asideSettings = map[string]map[string]int{}
+		}
+		if b.asideSettings[machine] == nil {
+			b.asideSettings[machine] = map[string]int{}
+		}
+		b.asideSettings[machine][parent]++
+	}
 	b.mu.Unlock()
 	var once sync.Once
 	return func() {
@@ -140,9 +160,30 @@ func (b *Starts) BeginAside(machine, parent string) func() {
 					delete(b.aside, machine)
 				}
 			}
+			if settings {
+				if m := b.asideSettings[machine]; m != nil {
+					m[parent]--
+					if m[parent] <= 0 {
+						delete(m, parent)
+					}
+					if len(m) == 0 {
+						delete(b.asideSettings, machine)
+					}
+				}
+			}
 			b.mu.Unlock()
 		})
 	}
+}
+
+// SettingsAside reports whether a settings-mode side start from parent is in flight on canonical machine.
+func (b *Starts) SettingsAside(machine, parent string) bool {
+	if machine == "" || parent == "" {
+		return false
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.asideSettings[machine][parent] > 0
 }
 
 // Aside is the source of a side chat whose id the origin book has not recorded yet (recorded is false), while the

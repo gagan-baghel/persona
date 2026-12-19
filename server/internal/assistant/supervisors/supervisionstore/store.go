@@ -158,7 +158,7 @@ func (d Directory) validate(ctx context.Context, tx pgx.Tx, slug, id string) err
 
 func RestrictedOrigin(origin string) bool {
 	switch origin {
-	case "inbox", "meeting", "weekly_review", "channel", "lark_agent", "extension", "aside", "subagent", "task", "spawned":
+	case "inbox", "meeting", "weekly_review", "channel", "lark_agent", "extension", "aside", "settings_assist", "subagent", "task", "spawned":
 		return true
 	}
 	return false

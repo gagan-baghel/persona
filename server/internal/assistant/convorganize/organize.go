@@ -202,7 +202,7 @@ func candidates(v view, supervisors []string, groups []assistantwire.Conversatio
 	var out []chat
 	for _, c := range v.Conversations {
 		c.Title = strings.Join(strings.Fields(c.Title), " ")
-		if c.ID == "" || skip[c.ID] || c.Archived || c.Deleted || c.Space != "" || c.Origin == "task" || c.Origin == "aside" ||
+		if c.ID == "" || skip[c.ID] || c.Archived || c.Deleted || c.Space != "" || c.Origin == "task" || c.Origin == "aside" || c.Origin == "settings_assist" ||
 			c.Title == "" || c.Updated.Before(since) || convtags.GroupOf(c.Tags, groups) != "" {
 			continue
 		}

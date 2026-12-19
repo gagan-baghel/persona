@@ -452,8 +452,10 @@ type Service struct {
 	// instead.
 	knowledge *knowledge.Component
 
-	deletedConversations conversationDeleteBook // conversation_delete.go
-	convSpaces           convSpaceBook          // conversation_space.go
+	deletedConversations  conversationDeleteBook // conversation_delete.go
+	settingsAssistCleanup settingsAssistCleanupBook
+	convSpaces            convSpaceBook // conversation_space.go
+
 	trackReg             trackRegistry          // track_registry.go
 	spaceRecs            spaceRecordingBook     // space_recordings.go
 	infoTags             infotagcap.Cache       // info_tag.go

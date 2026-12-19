@@ -7,6 +7,7 @@ import (
 	"sync/atomic"
 
 	"github.com/nwverse/persona/server/internal/assistant/aside"
+	"github.com/nwverse/persona/server/internal/assistant/conversationhistory"
 	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -20,7 +21,7 @@ import (
 
 // Autonomous orchestration checks still distinguish a direct side caller from verified source authority.
 func (s *Service) isAsideModelCall(ctx context.Context, machine, session, originHint string) bool {
-	if originHint == OriginAside || toolSetOf(ctx) == "aside" {
+	if conversationhistory.IsAsideOrigin(originHint) || toolSetOf(ctx) == "aside" {
 		return true
 	}
 	_, side, known, _ := s.asideParent(ctx, machine, session)
@@ -42,7 +43,7 @@ func (s *Service) asideParent(ctx context.Context, machine, id string) (parent s
 	if o == nil {
 		return "", false, true, false
 	}
-	if o.Origin != OriginAside {
+	if !conversationhistory.IsAsideOrigin(o.Origin) {
 		return "", false, true, true
 	}
 	if machine != "" && o.MachineID != "" && !s.sameMachine(machine, o.MachineID) {
@@ -87,6 +88,48 @@ func (s *Service) isAside(ctx context.Context, id string) bool {
 	return side
 }
 
+// isSettingsAssist reports whether id is the temporary settings-help aside. A false result on an unreadable book is
+// not an authorization decision: asideAuthority fails closed before tools are listed or called.
+func (s *Service) isSettingsAssist(ctx context.Context, machine, id string) bool {
+	if id == "" {
+		return false
+	}
+	b := &s.origins
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if !s.originsLocked(ctx) {
+		return false
+	}
+	o := b.m[id]
+	if o == nil || o.Origin != OriginSettingsAssist {
+		return false
+	}
+	return machine == "" || o.MachineID == "" || s.sameMachine(machine, o.MachineID)
+}
+
+// settingsAssistStarting covers the first discovery of a runtime-picked side id before the origin book records it.
+func (s *Service) settingsAssistStarting(machine, parent string) bool {
+	return parent != "" && s.startingAssistants.SettingsAside(s.canonical(machine), parent)
+}
+
+type settingsAssistCallerKey struct{}
+
+func withSettingsAssistCaller(ctx context.Context) context.Context {
+	return context.WithValue(ctx, settingsAssistCallerKey{}, true)
+}
+
+func settingsAssistCaller(ctx context.Context) bool {
+	settings, _ := ctx.Value(settingsAssistCallerKey{}).(bool)
+	return settings
+}
+
+// asideCallerResolved marks a side call that already passed asideAuthority. Settings calls keep their own session
+// id (so CheckSettingLocation and card ownership see the side), unlike ordinary asides which run as the parent.
+func asideCallerResolved(ctx context.Context, session string) bool {
+	ref, ok := ctx.Value(asideCallerKey{}).(asideCallerRef)
+	return ok && ref.session == session
+}
+
 // asideAuthority uses only the manager's recorded source, never a parent supplied by the model. Unregistered sides
 // and unreadable origins wait for recovery instead of acting as independent assistants (aside.NewPolicySource).
 func (s *Service) asideAuthority(ctx context.Context, machine, session, originHint string) (string, bool, error) {
@@ -98,7 +141,7 @@ func (s *Service) asideAuthority(ctx context.Context, machine, session, originHi
 		_, parentAside, parentReadable, _ = s.asideParent(ctx, machine, check)
 	}
 	return aside.NewPolicySource(session, parent, side, known, recorded, parentAside, parentReadable, startParent, startKnown).
-		Resolve(originHint == OriginAside || toolSetOf(ctx) == "aside", i18n.Err("assistant-aside.source_unverified"),
+		Resolve(conversationhistory.IsAsideOrigin(originHint) || toolSetOf(ctx) == "aside", i18n.Err("assistant-aside.source_unverified"),
 			func(p string) error { return s.conversationAvailable(ctx, machine, p) })
 }
 

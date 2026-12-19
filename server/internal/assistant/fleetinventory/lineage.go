@@ -71,7 +71,7 @@ func BackfillSpawnParents(machine string, list []proto.Session, sameMachine func
 
 // RestoreAsideParent restores ParentAgentID from OriginRef for side chats made before nodes persisted SideOf.
 func RestoreAsideParent(row *proto.Session) {
-	if row != nil && row.Assistant && row.Origin == "aside" && row.OriginRef != "" && row.OriginRef != row.SessionID && row.ParentAgentID() == "" {
+	if row != nil && row.Assistant && (row.Origin == "aside" || row.Origin == "settings_assist") && row.OriginRef != "" && row.OriginRef != row.SessionID && row.ParentAgentID() == "" {
 		row.SetParentAgentID(row.OriginRef)
 	}
 }

@@ -45,6 +45,8 @@ const (
 	// OriginAside is a side chat opened beside another assistant conversation (internal/assistant/aside,
 	// docs/assistant/assistant.md "Side chats"); origin_ref is that conversation's public id.
 	OriginAside = conversationhistory.OriginAside
+	// OriginSettingsAssist is a temporary aside limited to settings and read-only model inspection.
+	OriginSettingsAssist = conversationhistory.OriginSettingsAssist
 	// OriginSubagent marks an internal runtime trajectory that is hidden from conversation lists.
 	OriginSubagent = "subagent"
 )

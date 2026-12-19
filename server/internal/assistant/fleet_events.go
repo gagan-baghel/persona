@@ -576,7 +576,7 @@ func (s *Service) nodeRequest(ctx context.Context, machine, method string, param
 		// conversation cannot replay its board after the owner switches chats.
 		if assistantwire.IsResourceLaneTool(p.Name()) {
 			main := s.isMainOn(ctx, machine, p.SessionID())
-			if !p.VerifiedLaneCaller(main) || p.Origin() == OriginAside ||
+			if !p.VerifiedLaneCaller(main) || p.Origin() == OriginAside || p.Origin() == OriginSettingsAssist ||
 				main && !s.assistantCaller(ctx, machine, p.SessionID()) ||
 				!main && (!s.laneAgent(ctx, machine, p.SessionID()) || !s.a2aToolAllowed(ctx, s.a2aConfig(ctx), a2aRef{s.canonical(machine), p.SessionID()})) {
 				return proto.TextResult("lane tool requires a verified caller with the matching role", true), true, nil

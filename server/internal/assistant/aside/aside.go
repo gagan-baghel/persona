@@ -26,7 +26,7 @@ import (
 // The side knows the conversation (a copy or a record) and inherits its execution permissions. The prompt asks it to
 // read and answer by default; explicitly requested actions use the source's authority (the root's aside_policy.go).
 //
-// POST /api/v1/assistant/conversations/{id}/aside {text, lang?, client_msg_id?, machine_id?} → {session_id, send_error?}
+// POST /api/v1/assistant/conversations/{id}/aside {text, lang?, client_msg_id?, machine_id?, mode?} → {session_id, send_error?}
 //
 // The side's origin is noted before anything exists on the node (the copy takes the id chosen here), so no moment
 // can lose the source identity used for task attribution. A node without side-chat support is refused (409
@@ -49,7 +49,11 @@ type asideRequest struct {
 	Lang        string `json:"lang"`
 	ClientMsgID string `json:"client_msg_id"`
 	MachineID   string `json:"machine_id"` // "" is the conversation's own
+	// Mode "" is the ordinary read-by-default aside. "settings" opens the temporary settings-help variant.
+	Mode string `json:"mode,omitempty"`
 }
+
+const asideModeSettings = "settings"
 
 type asideResult struct {
 	SessionID string `json:"session_id"`
@@ -124,6 +128,14 @@ func (s *Component) openAside(ctx context.Context, machine, id string, in asideR
 	if utf8.RuneCountInString(text) > asideTextCap {
 		return asideResult{}, asideRefused(http.StatusBadRequest, "aside_text_too_long", "text_too_long")
 	}
+	mode := strings.TrimSpace(in.Mode)
+	if mode != "" && mode != asideModeSettings {
+		return asideResult{}, asideRefused(http.StatusBadRequest, "aside_mode_unsupported", "unsupported")
+	}
+	origin := conversationhistory.OriginAside
+	if mode == asideModeSettings {
+		origin = conversationhistory.OriginSettingsAssist
+	}
 	id = strings.TrimSpace(id)
 	if machine == "" {
 		machine = s.host.DirectionMachine(ctx, id)
@@ -141,7 +153,7 @@ func (s *Component) openAside(ctx context.Context, machine, id string, in asideR
 	}
 	sideID := codereview.NewUUID()
 	// Noted first: should the response be lost, the copy still has a recorded source.
-	s.host.OriginSet(ctx, machine, sideID, conversationhistory.OriginAside, id, "")
+	s.host.OriginSet(ctx, machine, sideID, origin, id, "")
 	var made asideNodeResult
 	err := s.host.Call(ctx, machine, DeviceAssistantAside, map[string]any{"session_id": id, "new_session_id": sideID, "title": asideTitle(text)}, &made)
 	if err != nil {
@@ -154,9 +166,10 @@ func (s *Component) openAside(ctx context.Context, machine, id string, in asideR
 	note := prompts.AssistantAside{SourceID: id, Language: string(lang), Parent: parentTitle, Message: text}
 	if made.SessionID != "" {
 		if made.SessionID != sideID { // a node that picked its own id: noted as well before the first message
-			s.host.OriginSet(ctx, machine, made.SessionID, conversationhistory.OriginAside, id, "")
+			s.host.OriginSet(ctx, machine, made.SessionID, origin, id, "")
 		}
 		note.Forked, note.MidTurn = true, made.MidTurn
+		note.Settings = mode == asideModeSettings
 		res := asideResult{SessionID: made.SessionID}
 		params := map[string]any{"session_id": made.SessionID, "text": prompts.RenderAssistantAside(note)}
 		if in.ClientMsgID != "" {
@@ -169,9 +182,10 @@ func (s *Component) openAside(ctx context.Context, machine, id string, in asideR
 	}
 	// No copy (a Codex conversation): a new conversation on what it runs on, told the record.
 	note.Record = made.Record
+	note.Settings = mode == asideModeSettings
 	sess, err := s.host.Start(ctx, assistantwire.StartParams{MachineID: machine, Space: parentSpace, Cwd: made.Cwd, Launcher: made.Launcher, Model: made.Model,
 		PermissionMode: made.PermissionMode, Effort: made.Effort, ConfigDir: made.ConfigDir,
-		Text: prompts.RenderAssistantAside(note), Origin: conversationhistory.OriginAside, OriginRef: id, ClientMsgID: in.ClientMsgID})
+		Text: prompts.RenderAssistantAside(note), Origin: origin, OriginRef: id, ClientMsgID: in.ClientMsgID})
 	if err != nil {
 		return asideResult{}, err
 	}
@@ -214,8 +228,7 @@ func (s *Component) asideEligible(ctx context.Context, machine, id string) error
 	if !ok {
 		return errors.New("the conversations' origins could not be read")
 	}
-	switch origin {
-	case conversationhistory.OriginInbox, conversationhistory.OriginAside, conversationhistory.OriginTask:
+	if conversationhistory.IsAsideOrigin(origin) || origin == conversationhistory.OriginInbox || origin == conversationhistory.OriginTask {
 		return unsupported
 	}
 	return nil

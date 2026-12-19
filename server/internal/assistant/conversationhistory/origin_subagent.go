@@ -106,7 +106,16 @@ const (
 	// docs/assistant/assistant.md "Side chats"), noted as it opens and never guessed; origin_ref is that conversation's
 	// public id.
 	OriginAside = "aside"
+	// OriginSettingsAssist is the temporary settings-help variant of an aside. It keeps the same parent and folding
+	// relationship, but its tool surface and lifetime are narrower.
+	OriginSettingsAssist = "settings_assist"
 )
+
+// IsAsideOrigin reports whether origin is an assistant side conversation. Both variants fold under origin_ref and
+// stay out of ordinary conversation lists and completion pushes.
+func IsAsideOrigin(origin string) bool {
+	return origin == OriginAside || origin == OriginSettingsAssist
+}
 
 // Title markers used to identify which conversations the hub opened.
 const (

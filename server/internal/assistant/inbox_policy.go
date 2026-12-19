@@ -101,7 +101,7 @@ func (s *Service) managerOriginDecision(ctx context.Context, machine, session, s
 	}
 	origin, originMachine := o.Origin, o.MachineID
 	b.mu.Unlock()
-	if origin == OriginInbox || origin == OriginAside {
+	if origin == OriginInbox || origin == OriginAside || origin == OriginSettingsAssist {
 		// Keep the side's source identity across node reloads; Inbox policy remains independently enforced.
 		if originMachine == "" || s.sameMachine(machine, originMachine) {
 			return origin, true

@@ -145,7 +145,11 @@ func (s *Service) ToolsFor(ctx context.Context, machine, session string) []proto
 	if err != nil && guarded == nil {
 		return []proto.Tool{}
 	}
-	return visibility.Filter(append(guarded, s.spaceTools(ctx, machine, session)...), compat.MCPToolIdentity)
+	tools = visibility.Filter(append(guarded, s.spaceTools(ctx, machine, session)...), compat.MCPToolIdentity)
+	if s.isSettingsAssist(ctx, machine, session) {
+		return filterSettingsAssistTools(tools)
+	}
+	return tools
 }
 
 func strictGuardJSON(data []byte, out any) error {

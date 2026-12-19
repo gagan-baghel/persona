@@ -91,7 +91,7 @@ func (s *Service) startDefaultsPreviewRoutes() {
 		if origin == "origin:"+OriginInbox {
 			origin = OriginInbox
 		}
-		allowedOrigins := []string{OriginUser, OriginChannel, OriginInbox, OriginTask, OriginSpawned, OriginLarkAgent, OriginExtension, OriginWeeklyReview, OriginAside}
+		allowedOrigins := []string{OriginUser, OriginChannel, OriginInbox, OriginTask, OriginSpawned, OriginLarkAgent, OriginExtension, OriginWeeklyReview, OriginAside, OriginSettingsAssist}
 		if origin != "" && !slices.Contains(allowedOrigins, origin) {
 			apierr.Write(w, http.StatusBadRequest, i18n.ErrEnglish("assistant-start_defaults_preview.field_one_of", i18n.Args{
 				"field": i18n.Verbatim("task.origin"), "values": i18n.Verbatim(strings.Join(allowedOrigins, ", ")),

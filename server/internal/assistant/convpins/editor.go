@@ -174,7 +174,7 @@ func Promote(ctx context.Context, write settings.ProfileEdit, pins *[]assistantw
 func Eligible(row proto.Session, manager, origin, ref string) bool {
 	return row.Assistant && !row.IsDeleted() && !row.Archived && !row.IsAgentIntroduced() &&
 		(row.Manager == "" || row.Manager == manager) && row.Space == "" &&
-		origin != "aside" && origin != "subagent" && origin != "meeting" && origin != "weekly_review" && ref != assistantwire.PurposeOwnerWordsProgress
+		origin != "aside" && origin != "settings_assist" && origin != "subagent" && origin != "meeting" && origin != "weekly_review" && ref != assistantwire.PurposeOwnerWordsProgress
 }
 
 func Target(id, primary, owner string, machines []string, logical []db.LogicalConversation, sameMachine func(string, string) bool, lookup func(string) (proto.Session, bool)) (proto.Session, error) {

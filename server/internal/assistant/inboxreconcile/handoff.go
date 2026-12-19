@@ -127,7 +127,7 @@ func (v HandoffView) status(ctx context.Context, row proto.Session, filed bool) 
 		return false, ""
 	}
 	switch row.Origin {
-	case conversationhistory.OriginAside, sessionauth.OriginMeeting, "subagent", "weekly_review", conversationhistory.OriginInbox:
+	case conversationhistory.OriginAside, conversationhistory.OriginSettingsAssist, sessionauth.OriginMeeting, "subagent", "weekly_review", conversationhistory.OriginInbox:
 		return false, ""
 	}
 	if _, guest, err := v.guestOf(ctx, row.MachineID, row.SessionID); err != nil || guest {

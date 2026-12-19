@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/channelroute"
+	"github.com/nwverse/persona/server/internal/assistant/conversationhistory"
 	"github.com/nwverse/persona/server/internal/assistant/externalsources"
 	"github.com/nwverse/persona/server/internal/assistant/exttools"
 	"github.com/nwverse/persona/server/internal/assistant/foldadapt"
@@ -166,17 +167,25 @@ func (s *Service) sessionMCPToolsVisible(ctx context.Context, machine, session s
 		return []proto.Tool{}, nil
 	}
 	if assistant {
+		settingsAssist := s.isSettingsAssist(ctx, machine, session)
 		parent, aside, err := s.asideAuthority(ctx, machine, session, "")
 		if err != nil {
 			return nil, err
 		}
 		if aside { // listed as its source, but as a side chat for home_terminal_read (homeTerminalListed)
+			settingsAssist = settingsAssist || s.settingsAssistStarting(machine, parent)
 			ctx = context.WithValue(context.WithValue(ctx, toolSetKey{}, ""), asideCallerKey{}, asideCallerRef{session: session, source: parent})
+			if settingsAssist {
+				ctx = withSettingsAssistCaller(ctx)
+			}
 			session = parent
 		}
 	}
 	defer func() {
 		result = localizedMCPTools(visibility.Filter(result, compat.MCPToolIdentity), language)
+		if settingsAssistCaller(ctx) {
+			result = filterSettingsAssistTools(result)
+		}
 	}()
 	if assistant && !s.assistantDiscovery(ctx, machine, session) {
 		s.logf("mcp tools: assistant discovery denied for machine %s session %s (tool_set=%q); falling back to agent tools", machine, short(session), toolSetOf(ctx))
@@ -350,11 +359,21 @@ func (s *Service) mcpCallWithOrigin(ctx context.Context, machine, session, name 
 		return proto.TextResult(i18n.T(s.lang(ctx), "assistant-privacy.assistant_denied"), true)
 	}
 
-	if assistant || origin == OriginAside {
+	if !asideCallerResolved(ctx, session) && (assistant || conversationhistory.IsAsideOrigin(origin)) {
 		if parent, aside, err := s.asideAuthority(ctx, machine, session, origin); err != nil {
 			return proto.TextResult(i18n.Localize(err, s.lang(ctx)), true)
 		} else if aside {
-			return s.mcpCall(asideSourceContext(ctx, session, parent, name, args), machine, parent, name, args, true)
+			settingsAssist := origin == OriginSettingsAssist || s.isSettingsAssist(ctx, machine, session) || s.settingsAssistStarting(machine, parent)
+			if settingsAssist {
+				if !settingsAssistToolAllowed(name) {
+					return settingsAssistToolRefusal(name)
+				}
+				// Keep the side's own session id: settings location checks and the approval card must not see the
+				// parent (which may be main). The source proof still carries the parent's authority.
+				ctx = withSettingsAssistCaller(asideSourceContext(ctx, session, parent, name, args))
+			} else {
+				return s.mcpCall(asideSourceContext(ctx, session, parent, name, args), machine, parent, name, args, true)
+			}
 		}
 	}
 	if res, refused := s.inboxModelRefusal(ctx, machine, session, origin, name); refused {

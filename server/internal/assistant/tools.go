@@ -137,12 +137,23 @@ func (s *Service) tool(ctx context.Context, call ToolCall) (ret proto.ToolResult
 		return proto.TextResult(err.Error(), true)
 	}
 
-	if parent, aside, err := s.asideAuthority(ctx, call.MachineID, call.SessionID, ""); err != nil {
-		return proto.TextResult(i18n.Localize(err, s.lang(ctx)), true)
-	} else if aside {
-		ctx = asideSourceContext(ctx, call.SessionID, parent, call.Name, call.Arguments)
-		call.SessionID = parent
-		return s.logicalHistory().Tool(ctx, call)
+	if !asideCallerResolved(ctx, call.SessionID) {
+		if parent, aside, err := s.asideAuthority(ctx, call.MachineID, call.SessionID, ""); err != nil {
+			return proto.TextResult(i18n.Localize(err, s.lang(ctx)), true)
+		} else if aside {
+			if s.isSettingsAssist(ctx, call.MachineID, call.SessionID) || s.settingsAssistStarting(call.MachineID, parent) {
+				if !settingsAssistToolAllowed(call.Name) {
+					return settingsAssistToolRefusal(call.Name)
+				}
+				// Unlike an ordinary aside, keep the side id for CheckSettingLocation and card ownership. The source
+				// permission proof below still comes from the parent.
+				ctx = withSettingsAssistCaller(asideSourceContext(ctx, call.SessionID, parent, call.Name, call.Arguments))
+			} else {
+				ctx = asideSourceContext(ctx, call.SessionID, parent, call.Name, call.Arguments)
+				call.SessionID = parent
+				return s.logicalHistory().Tool(ctx, call)
+			}
+		}
 	}
 	call.Name = compat.MCPToolIdentity(call.Name)
 	scene, err := s.toolVisibilityRefusal(ctx, call.MachineID, call.SessionID, call.Name, true)

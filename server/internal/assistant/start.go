@@ -795,7 +795,9 @@ func (s *Service) startConversationOn(ctx context.Context, p StartParams, main b
 	defer finishStart()
 	pendingPageStart := s.beginPageRoutineStart(ctx, machine, p, main)
 	defer func() { s.pageRoutine().Finish(ctx, pendingPageStart, err) }()
-	if p.Origin == OriginAside { // a runtime side picks its id before originSet can hold it (aside_policy.go)
+	if p.Origin == OriginSettingsAssist { // a runtime side picks its id before originSet can hold it (aside_policy.go)
+		defer s.startingAssistants.BeginSettingsAside(s.canonical(machine), p.OriginRef)()
+	} else if p.Origin == OriginAside {
 		defer s.startingAssistants.BeginAside(s.canonical(machine), p.OriginRef)()
 	}
 	guestID := ""
