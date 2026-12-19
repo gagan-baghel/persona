@@ -42,9 +42,9 @@ type TodoStateLegacy struct {
 // TodoStateProjection contains the legacy writes of the manager operation. A supervision ledger is supplied only
 // when the operation already has the corresponding review or wait evidence.
 type TodoStateProjection struct {
-	Todo           TodoStateLegacy
-	Supervision    *TodoSupervisionRow
-	resetUserCheck bool
+	Todo             TodoStateLegacy
+	Supervision      *TodoSupervisionRow
+	resetSupervision bool
 }
 
 // TodoStateRow is an observed state and the legacy facts from the same statement. The private guard binds a
@@ -195,9 +195,18 @@ func WriteTodoStateTx(ctx context.Context, tx pgx.Tx, prior TodoStateRow, next T
 		}
 	}
 	legacy := projection.Todo
-	if projection.resetUserCheck {
-		if _, err := tx.Exec(ctx, `UPDATE todo_supervision SET state = '', pending_since = NULL, updated_at = $2
-			WHERE todo_id = $1 AND state = 'user_check' AND updated_at <= $2`, prior.id, legacy.UpdatedAt); err != nil {
+	if projection.resetSupervision {
+		limitAt := legacy.UpdatedAt
+		if legacy.ReopenedAt != nil && legacy.ReopenedAt.After(limitAt) {
+			limitAt = *legacy.ReopenedAt
+		}
+		if _, err := tx.Exec(ctx, `UPDATE todo_supervision
+			SET state = '', pending_since = NULL, resumed_at = NULL,
+				round = CASE WHEN state = 'user_check' THEN round ELSE 0 END,
+				waits = CASE WHEN state = 'user_check' THEN waits ELSE NULL END,
+				updated_at = GREATEST(updated_at, $2)
+			WHERE todo_id = $1 AND state IN ('user_check', 'accepted', 'cancelled') AND updated_at <= $3`,
+			prior.id, legacy.UpdatedAt, limitAt); err != nil {
 			return err
 		}
 	}

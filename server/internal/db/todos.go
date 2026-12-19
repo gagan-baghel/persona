@@ -839,6 +839,7 @@ func writeTodoDoneEdit(ctx context.Context, tx pgx.Tx, row *TodoRow, done, reope
 	}
 	var change TodoStateRecord
 	resetUserCheck := reopening && edit.row.SupervisionState == "user_check"
+	resetSupervision := resetUserCheck || reopening && (edit.row.SupervisionState == "accepted" || edit.row.SupervisionState == "cancelled")
 	if done {
 		if !edit.completed() {
 			change.Lifecycle, change.CloseReason = "closed", "user_done"
@@ -854,7 +855,7 @@ func writeTodoDoneEdit(ctx context.Context, tx pgx.Tx, row *TodoRow, done, reope
 			change.ExecutionState = "running"
 		}
 	}
-	return edit.write(ctx, tx, change, "", TodoStateProjection{Todo: legacyTodo(row), resetUserCheck: resetUserCheck})
+	return edit.write(ctx, tx, change, "", TodoStateProjection{Todo: legacyTodo(row), resetSupervision: resetSupervision})
 }
 
 // SeeTodo sets or undoes the owner's acknowledgement. Seen does not change updated_at.
@@ -1136,7 +1137,8 @@ func (d *DB) RetryTodo(ctx context.Context, id string, at time.Time, failureAt .
 		done := false
 		TodoEdit{Done: &done}.Apply(cur, at)
 		change.ExecutionState = "queued"
-		if err := edit.write(ctx, tx, change, "", TodoStateProjection{Todo: legacyTodo(cur)}); err != nil {
+		resetSupervision := edit.row.SupervisionState == "user_check" || edit.row.SupervisionState == "accepted" || edit.row.SupervisionState == "cancelled"
+		if err := edit.write(ctx, tx, change, "", TodoStateProjection{Todo: legacyTodo(cur), resetSupervision: resetSupervision}); err != nil {
 			return err
 		}
 		queued := edit.run()

@@ -843,10 +843,8 @@ func (s *Service) leaderReview(ctx context.Context, lead TodoAgent, args json.Ra
 			return "", err
 		}
 	}
-	if a.Verdict == reviewAccepted && t.Supervision != nil && t.DoneAt == nil && t.Supervision.ResumedAt != nil {
-		if err := s.staleAcceptRefusalWithDetail(t.ID, a.Verdict, true, false, t.Supervision.ResumedAt, s.resumedAcceptWaitDetail(ctx, t)); err != nil {
-			return "", err
-		}
+	if err := s.checkStaleAccept(ctx, &t, a.Verdict); err != nil {
+		return "", err
 	}
 	if a.Verdict == reviewAccepted {
 		if err := s.todoCloseDeclineError(ctx, t); err != nil {

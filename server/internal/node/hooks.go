@@ -84,12 +84,22 @@ func (n *Node) handleHookWithResult(ctx context.Context, req sockRequest, owns f
 	if !req.ReportOnly {
 		switch in.HookEventName {
 		case "PreCompact":
+			if req.Resume || in.AgentID != "" || !validID(sid) {
+				return nil, nil
+			}
+			if !n.isAssistantSession(sid) {
+				if !n.claudeTranscriptOpen(sid, in.TranscriptPath, nil) && n.hooks.BeginIdleCompact(sid, time.Now()) {
+					n.notifySessions()
+				}
+				return nil, nil
+			}
 			scan, cancel := context.WithTimeout(ctx, 1300*time.Millisecond)
 			defer cancel()
-			if !req.Resume && in.AgentID == "" && validID(sid) && n.awaitStateLoaded(scan) == nil && n.isAssistantSession(sid) {
-				st, ok := n.state.get(sid)
-				if guest, _, _, _, _ := n.guestSessionInfo(sid, in.Cwd); ok && !guest && (st.CompactProfile != compaction.Discussion() || owns != nil && owns(sid)) {
-					return n.preCompact(scan, sid, st), nil
+			if n.awaitStateLoaded(scan) == nil {
+				if st, ok := n.state.get(sid); ok {
+					if guest, _, _, _, _ := n.guestSessionInfo(sid, in.Cwd); !guest && (st.CompactProfile != compaction.Discussion() || owns != nil && owns(sid)) {
+						return n.preCompact(scan, sid, st), nil
+					}
 				}
 			}
 			return nil, nil
@@ -100,6 +110,9 @@ func (n *Node) handleHookWithResult(ctx context.Context, req sockRequest, owns f
 			return nil, nil
 		case "Stop", "SessionStart", "UserPromptSubmit":
 			n.receipts.Boundary(in.HookEventName, sid, string(in.AgentID), in.Source, req.Resume)
+			if in.HookEventName == "SessionStart" && in.Source == "compact" && n.hooks.HasIdleCompact(sid) {
+				n.notifySessions()
+			}
 		case "PostToolUse", "PostToolUseFailure":
 			if in.ToolName == askTool && in.HookEventName == "PostToolUse" {
 				n.questions.Complete(in, time.Now())
@@ -118,11 +131,8 @@ func (n *Node) handleHookWithResult(ctx context.Context, req sockRequest, owns f
 				}
 				out = n.receipts.Observe(in, rows, out)
 				if events, noRef := larkgateport.PostToolDocWriteEvents(in.ToolName, toolInput, []byte(in.ToolResponse), sid); n.peer != nil {
-					if len(events) > 0 {
-						gp := n.gates()
-						for _, sent := range events {
-							go gp.reportSent(n, sent, nil, false, nil)
-						}
+					for _, sent := range events {
+						go n.gates().reportSent(n, sent, nil, false, nil)
 					}
 					if noRef {
 						n.logf("assistant: doc_cli_write_no_ref")
@@ -146,48 +156,37 @@ func (n *Node) handleHookWithResult(ctx context.Context, req sockRequest, owns f
 	if validID(sid) {
 		n.ccPlugins.notePersonaHook(sid, req.AgentPID)
 	}
-	// An Orca pane is bound only on a machine that enables Orca: elsewhere nothing could drive it, and the hook
-	// reported no pane for it before Orca was a host (a herdr machine behaves as it did).
 	if paneKindOK(n, req.Pane) {
 		n.bindPane(req.Pane, sid)
 		if in.HookEventName == "SessionStart" {
-			n.noteSessionStart(req.Pane, sid) // rule 2 of a session's owner (ownership.go)
+			n.noteSessionStart(req.Pane, sid)
 		}
 	}
 	if in.HookEventName == "SessionStart" {
-		n.resumeOnSessionStart(req.Pane, sid) // herdr's restore follows it to the new session (herdrresume.go)
+		n.resumeOnSessionStart(req.Pane, sid)
 	}
-	if !req.ReportOnly && in.PermissionMode != "" {
-		n.followClaudeResumeMode(sid, in.PermissionMode, false) // herdr's restore resumes it in this mode (#18250)
+	if in.PermissionMode != "" {
+		n.followClaudeResumeMode(sid, in.PermissionMode, false)
 	}
 	n.rememberTranscript(in)
-	if !req.Resume { // the event was reported on the first attempt
+	if !req.Resume {
 		n.notifyHookEvent(ctx, req, in, stopSig)
 	}
 	if in.HookEventName == "PreToolUse" {
 		if reason, deny := turnresume.PreToolDeny(n, sid); deny {
 			return preToolDecision("deny", reason), nil
 		}
-		if reason, deny := n.answerOnly.Deny(sid, in.ToolName, time.Now()); deny { // answer-again is reply-only (#33624 R2-Q5)
+		if reason, deny := n.answerOnly.Deny(sid, in.ToolName, time.Now()); deny {
 			return preToolDecision("deny", reason), nil
 		}
-		if name, ok := compat.PersonaMCPTool(in.ToolName); ok {
-			session := n.canonicalAssistantSession(sid)
-			if !n.localToolVisibleThrough(ctx, session, name, toolfold.SOTAAuthority(name)) {
-				return preToolDecision("deny", i18n.Err("assistant-tool_visibility.refused").Error()), nil
-			}
+		if name, ok := compat.PersonaMCPTool(in.ToolName); ok && !n.localToolVisibleThrough(ctx, n.canonicalAssistantSession(sid), name, toolfold.SOTAAuthority(name)) {
+			return preToolDecision("deny", i18n.Err("assistant-tool_visibility.refused").Error()), nil
+		}
+		if isGuestEarly, _, _, _, _ := n.guestSessionInfoFast(sid, in.Cwd); in.ToolName == "Bash" && !bashNamesCua(toolInput) && !bashNamesOp(toolInput) && n.recordsLoaded() && !isGuestEarly && !n.isAssistantSession(sid) && !req.WriteBoundary {
+			return nil, nil
 		}
 	}
-	// Every Bash call of every agent waits on this hook. Only the assistant's go to larkGate, and another agent's
-	// needs only the cua-driver and op checks below: one that names neither goes on here, before the card's title is
-	// looked up (a re-read of the transcript's tail) and its claude is watched (#2474). Never take this fast path
-	// before hub state finishes loading or for any guest/revoked-guest session.
-	isGuestEarly, _, _, _, _ := n.guestSessionInfoFast(sid, in.Cwd)
-	if in.HookEventName == "PreToolUse" && in.ToolName == "Bash" && !bashNamesCua(toolInput) && !bashNamesOp(toolInput) && n.recordsLoaded() && !isGuestEarly && !n.isAssistantSession(sid) && !req.WriteBoundary {
-		return nil, nil // not a conversation started with the write boundary either: that one is checked below
-	}
-
-	createdAt := time.Now().UTC() // legacy client without occurrence transport
+	createdAt := time.Now().UTC()
 	if req.CreatedAt != nil && !req.CreatedAt.IsZero() {
 		createdAt = *req.CreatedAt
 	}
@@ -201,8 +200,6 @@ func (n *Node) handleHookWithResult(ctx context.Context, req sockRequest, owns f
 	if in.MCPServer != nil {
 		ix.MCPServerName, ix.MCPConfigSource = in.MCPServer.Name, in.MCPServer.Source
 	}
-	// A card of a headless conversation is placed in its directory, where it started, not where the model's last
-	// `cd` left the hook: a health conversation's card in health/reports or /tmp is still the health space's (#2368).
 	n.mu.Lock()
 	proc := n.processes.Session(sid)
 	n.mu.Unlock()
@@ -214,9 +211,7 @@ func (n *Node) handleHookWithResult(ctx context.Context, req sockRequest, owns f
 			ix.SessionTitle = n.meta(p, st).title
 		}
 	}
-	if ix.SessionTitle == "" {
-		ix.SessionTitle = filepath.Base(ix.Cwd)
-	}
+	ix.SessionTitle = cmp.Or(ix.SessionTitle, filepath.Base(ix.Cwd))
 	if hooks.AsksPhone(in) {
 		var stopWatch func()
 		ctx, stopWatch = n.watchAgent(ctx, req)

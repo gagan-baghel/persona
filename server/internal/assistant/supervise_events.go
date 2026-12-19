@@ -272,9 +272,7 @@ func (s *Service) superviseJudged(ctx context.Context, t Todo, work time.Time, c
 		}
 	}
 	if v := t.Supervision; t.DoneAt == nil && (v.State == reviewAccepted || v.State == reviewCancelled) && c.Verdict != verdictNeedsUser {
-		// Closed by its review, open again only because its agent was sent more (taskWorking, #5892): what it did then
-		// is no task stopped short. Done, it waits for review again (above); an explicit owner action still waits for
-		// the owner (below); every other outcome leaves the supervisor out of it (#3111, #5732).
+		clearSupervisionResumed(ctx, s, t.ID, work, c.run)
 		s.logf("task %s: %s before, more work since judged %s: not told", t.ID, v.State, cmp.Or(c.Verdict, "with an error"))
 		return
 	}
@@ -443,17 +441,25 @@ func (s *Service) resumeRoundView(id string) (work time.Time, closed, judged boo
 	return e.Work, e.State == turnDone || e.State == turnInterrupted, e.Judged != nil
 }
 
-// staleAcceptRefusalWithDetail is the lock-free pre-check. The authoritative
-// revalidation inside the serialized write boundary is staleAcceptRefusalAtWork.
-func (s *Service) staleAcceptRefusalWithDetail(id, verdict string, snap, now bool, at *time.Time, detail string) error {
-	if verdict != reviewAccepted || at == nil {
+func (s *Service) checkStaleAccept(ctx context.Context, tp *Todo, verdict string) error {
+	if verdict != reviewAccepted || tp.Supervision == nil || tp.DoneAt != nil || tp.Supervision.ResumedAt == nil {
 		return nil
 	}
-	work, closed, judged := s.resumeRoundView(id)
-	if taskapp.ResumeMarkerSuperseded(at, work, closed, judged, s.taskWorkCurrent(id, work)) {
+	refusal := func(cur Todo) error {
+		if cur.Supervision == nil || cur.DoneAt != nil || cur.Supervision.ResumedAt == nil {
+			return nil
+		}
+		work, closed, judged := s.resumeRoundView(cur.ID)
+		if taskapp.ResumeMarkerSuperseded(cur.Supervision.ResumedAt, work, closed, judged, s.taskWorkCurrent(cur.ID, work)) {
+			return nil
+		}
+		return taskapp.ResumedWorkErrorWithDetail(cur.ID, s.resumedAcceptWaitDetail(ctx, cur))
+	}
+	if err := refusal(*tp); err == nil {
 		return nil
 	}
-	return taskapp.ResumedWorkErrorWithDetail(id, detail)
+	*tp = s.reconcileStoppedResumedForAccept(ctx, *tp)
+	return refusal(*tp)
 }
 
 // staleAcceptRefusalAtWork revalidates the round ledger and work edge while the

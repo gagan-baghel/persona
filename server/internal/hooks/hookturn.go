@@ -6,6 +6,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/hooks/hookwire"
 	"github.com/nwverse/persona/server/internal/nodeclient"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // Turn state from Persona's own hooks (docs/protocol/agent-states.md "Hook turn signals").
@@ -28,19 +29,26 @@ const (
 	// hookQuietUnknown: the same without a title to tell (an older Claude, a title the user set): longer, since a tool
 	// call can be silent for a while.
 	hookQuietUnknown = 2 * ClaudeFresh
+	// idleCompactMaxAge bounds an idle compaction whose SessionStart(source="compact") was lost.
+	idleCompactMaxAge = 10 * time.Minute
+	// idleCompactDoneGrace holds CompactionDone briefly after SessionStart(source="compact") so a lagging
+	// terminal title spinner does not register as a fresh working turn.
+	idleCompactDoneGrace = 15 * time.Second
 )
 
 // hookTurn is what a session's hooks have told the node since it started.
 type hookTurn struct {
-	prompts   int       // UserPromptSubmit events
-	completed int       // prompts as of the last Stop: the turns that were answered
-	stopped   bool      // a Stop was seen
-	promptAt  time.Time // the last UserPromptSubmit
-	stopAt    time.Time // the last Stop
-	pid       int       // the claude process the hooks run under, 0 when unknown
-	start     string    // that process' start ("linux:<starttime>", "windows:<creation time>"), "" when the platform cannot tell
-	bypass    bool      // that process can be switched to Allow All while it runs (claudeCanBypass), read once per process
-	touched   time.Time
+	prompts          int       // UserPromptSubmit events
+	completed        int       // prompts as of the last Stop: the turns that were answered
+	stopped          bool      // a Stop was seen
+	promptAt         time.Time // the last UserPromptSubmit
+	stopAt           time.Time // the last Stop
+	pid              int       // the claude process the hooks run under, 0 when unknown
+	start            string    // that process' start ("linux:<starttime>", "windows:<creation time>"), "" when the platform cannot tell
+	bypass           bool      // that process can be switched to Allow All while it runs (claudeCanBypass), read once per process
+	touched          time.Time
+	idleCompactStart time.Time // non-zero when PreCompact fired while no turn was open
+	idleCompactEnd   time.Time // non-zero after SessionStart(source="compact") finished that idle compaction
 }
 
 // seen: the hooks have said something about a turn, so they decide (SessionStart and Notification alone say nothing).
@@ -139,6 +147,7 @@ func (h *Turns) Prompt(id string, now time.Time) {
 	t := h.entry(id, now)
 	t.prompts++
 	t.promptAt = now
+	t.idleCompactStart, t.idleCompactEnd = time.Time{}, time.Time{}
 }
 
 // stop counts a Stop: every prompt so far is answered. A Stop first seen after a node restart (nothing counted) still
@@ -153,6 +162,107 @@ func (h *Turns) Stop(id string, now time.Time) {
 	t.completed = t.prompts
 	t.stopped = true
 	t.stopAt = now
+	t.idleCompactStart, t.idleCompactEnd = time.Time{}, time.Time{}
+}
+
+// BeginIdleCompact records a standalone compaction started while session id has no open turn.
+// Compaction during a real open turn is ignored so in-turn behavior stays unchanged.
+func (h *Turns) BeginIdleCompact(id string, now time.Time) bool {
+	if h == nil || id == "" {
+		return false
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	t := h.entry(id, now)
+	if t.Open() {
+		return false
+	}
+	t.idleCompactStart = now.UTC()
+	t.idleCompactEnd = time.Time{}
+	return true
+}
+
+// EndIdleCompact marks an in-progress idle compaction finished (SessionStart source=compact).
+func (h *Turns) EndIdleCompact(id string, now time.Time) bool {
+	if h == nil || id == "" {
+		return false
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	t := h.m[id]
+	if t == nil || t.idleCompactStart.IsZero() || !t.idleCompactEnd.IsZero() {
+		return false
+	}
+	t.idleCompactEnd = now.UTC()
+	t.touched = now
+	return true
+}
+
+// HasIdleCompact reports whether session id currently has an active or recently-finished idle compaction record.
+func (h *Turns) HasIdleCompact(id string) bool {
+	if h == nil || id == "" {
+		return false
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	t := h.m[id]
+	return t != nil && !t.idleCompactStart.IsZero()
+}
+
+// IdleCompaction returns the standalone proto.Compaction state for an idle compaction on session id, or nil when no
+// idle compaction applies (no record, real turn open, process gone, or expired).
+func (h *Turns) IdleCompaction(id string, transcriptTurnOpen bool, alive func(int, string) bool, now time.Time) *proto.Compaction {
+	if h == nil || id == "" {
+		return nil
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	t := h.m[id]
+	if t == nil || t.idleCompactStart.IsZero() {
+		return nil
+	}
+	if t.Open() || transcriptTurnOpen || (alive != nil && t.Gone(alive)) {
+		t.idleCompactStart, t.idleCompactEnd = time.Time{}, time.Time{}
+		return nil
+	}
+	if t.idleCompactEnd.IsZero() {
+		if now.Sub(t.idleCompactStart) >= idleCompactMaxAge {
+			t.idleCompactStart = time.Time{}
+			return nil
+		}
+		return &proto.Compaction{State: proto.CompactionRunning, StartedAt: t.idleCompactStart}
+	}
+	if now.Sub(t.idleCompactEnd) >= idleCompactDoneGrace {
+		t.idleCompactStart, t.idleCompactEnd = time.Time{}, time.Time{}
+		return nil
+	}
+	end := t.idleCompactEnd
+	return &proto.Compaction{State: proto.CompactionDone, StartedAt: t.idleCompactStart, FinishedAt: &end}
+}
+
+// ApplyIdleCompaction attaches standalone idle compaction state to a worker Claude session row when it is not already
+// carrying managed compaction state and has no open turn.
+func (h *Turns) ApplyIdleCompaction(s *proto.Session, pluginStarted time.Time, turnOpen func() bool, alive func(int, string) bool, now time.Time) {
+	if s == nil || s.Compaction != nil || (s.Agent != "" && s.Agent != "claude") {
+		return
+	}
+	hasHook := h.HasIdleCompact(s.SessionID)
+	if !hasHook && pluginStarted.IsZero() {
+		return
+	}
+	open := turnOpen != nil && turnOpen()
+	if hasHook {
+		if c := h.IdleCompaction(s.SessionID, open, alive, now); c != nil {
+			s.Compaction = c
+			if c.State == proto.CompactionDone && s.Status == proto.StatusWorking && !open {
+				s.Status = proto.StatusIdle
+			}
+			return
+		}
+	}
+	if !pluginStarted.IsZero() && !open {
+		s.Compaction = &proto.Compaction{State: proto.CompactionRunning, StartedAt: pluginStarted.UTC()}
+	}
 }
 
 // get is a copy of the session's record.
@@ -259,6 +369,16 @@ func (h *Turns) Record(req nodeclient.Request, in hookwire.Input, now time.Time)
 	case "Stop":
 		h.Stop(sid, now)
 		return StopSignature(in.LastAssistantMessage)
+	case "PreToolUse", "PostToolUse", "PostToolUseFailure":
+		h.mu.Lock()
+		if t := h.m[sid]; t != nil {
+			t.idleCompactStart, t.idleCompactEnd = time.Time{}, time.Time{}
+		}
+		h.mu.Unlock()
+	case "SessionStart":
+		if in.Source == "compact" {
+			h.EndIdleCompact(sid, now)
+		}
 	}
 	return ""
 }

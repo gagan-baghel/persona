@@ -10,6 +10,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
+	"github.com/nwverse/persona/server/internal/assistant/task/taskapp/roundbind"
 	"github.com/nwverse/persona/server/internal/assistant/turnread"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
@@ -103,9 +104,19 @@ type taskDoneCheck struct {
 	unlinked []unlinkedPane
 }
 
-// autoDoneSkip says why the hub would not judge t now: "" when it would. work is when one of its agents last started
-// a turn (worked false: not known, a hub restarted since).
+func effectiveWorkFor(t Todo, work time.Time, worked bool) (time.Time, bool) {
+	if t.Supervision == nil {
+		return work, worked
+	}
+	var k string
+	var at time.Time
+	if p := t.Supervision.Progress; p != nil {
+		k, at = p.Kind, p.At
+	}
+	return roundbind.EffectiveReopenedWork(t.ReopenedAt, work, worked, t.Supervision.ResumedAt, k, at)
+}
 func autoDoneSkip(t Todo, work time.Time, worked bool) string {
+	work, worked = effectiveWorkFor(t, work, worked)
 	return taskapp.AutoDoneSkip(t.Origin, t.Cancelled(), t.DoneAt != nil, t.Supervision.state(t), t.ReopenedAt, work, worked)
 }
 
@@ -492,6 +503,7 @@ func (s *Service) autoFinishTaskMode(t Todo, work time.Time, worked bool, immedi
 	s.tasks.turns.judging.Add(t.ID, 1) // the sweep leaves a turn alone while it is judged (resumeTurn)
 	defer s.tasks.turns.judging.Add(t.ID, -1)
 	defer s.judgingTurn(t.ID)() // another look at the same turn waits for this judgment (turnAgain)
+	work, worked = effectiveWorkFor(t, work, worked)
 	if !worked {
 		work = t.CreatedAt
 	}
@@ -570,8 +582,8 @@ func (s *Service) applyTaskDone(ctx context.Context, t Todo, work time.Time, wor
 		s.discardTurnJudgment(ctx, t.ID, work, false)
 		return
 	}
-	since := work
-	if !worked {
+	since, workedNow := effectiveWorkFor(t, work, worked)
+	if !workedNow {
 		since = t.CreatedAt
 	}
 	if s.closedSince(t.ID, since) {

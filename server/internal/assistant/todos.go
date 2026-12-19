@@ -2249,7 +2249,7 @@ func (s *Service) setTodoRowLocked(id string, row db.TodoRow, guard func(*Todo) 
 	t.StartError = row.StartError
 	t.DoneBy, t.DoneReason, t.ReopenedAt = row.DoneBy, row.DoneReason, row.ReopenedAt
 	t.ExternalRun = cloneExternalRun(row.ExternalRun)
-	t.resetReopenedUserCheck(row.UpdatedAt)
+	t.resetReopenedUserCheck(row.UpdatedAt, reopened)
 	if reopened {
 		t.Check = nil // the work it judged is over (task_check.go)
 	}

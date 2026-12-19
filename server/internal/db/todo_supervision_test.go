@@ -463,3 +463,56 @@ func TestSupervisionTriageBriefingBacklogSurvivesAnInterruptedSchedule(t *testin
 		t.Fatalf("briefing cleared the audit verdict: %+v, %v", saved, err)
 	}
 }
+
+func TestReopenClearsAcceptedAndCancelledSupervisionState(t *testing.T) {
+	d := open(t)
+	ctx := t.Context()
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	for _, tc := range []struct {
+		name     string
+		state    string
+		accepted bool
+	}{
+		{name: "accepted", state: "accepted", accepted: true},
+		{name: "cancelled", state: "cancelled", accepted: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			id := "reopen-sup-" + tc.name
+			createTodoState(t, d, id, now)
+			resumed := now.Add(5 * time.Second)
+			reviews := json.RawMessage(`[{"at":"2026-12-19T12:07:03Z","verdict":"` + tc.state + `","note":"done"}]`)
+			ledger := TodoSupervisionRow{
+				TodoID: id, Supervisor: "main", DoneWhen: []string{"verified"},
+				State: tc.state, Round: 2, Reviews: reviews, ResumedAt: &resumed, UpdatedAt: now.Add(time.Minute),
+			}
+			if _, closed, err := d.ReviewTodo(ctx, id, "reviewed", tc.accepted, now.Add(time.Minute), &ledger, nil, TodoReviewGuard{}, nil); err != nil || !closed {
+				t.Fatalf("ReviewTodo(%s): closed=%v err=%v", tc.state, closed, err)
+			}
+			done := false
+			reopenAt := now.Add(2 * time.Minute)
+			if _, err := d.EditTodo(ctx, id, TodoEdit{Done: &done}, reopenAt); err != nil {
+				t.Fatalf("EditTodo reopen: %v", err)
+			}
+			rows, err := d.ListTodoSupervision(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got *TodoSupervisionRow
+			for i := range rows {
+				if rows[i].TodoID == id {
+					got = &rows[i]
+					break
+				}
+			}
+			if got == nil {
+				t.Fatalf("supervision row for %s missing", id)
+			}
+			if got.State != "" || got.Round != 0 || got.ResumedAt != nil || got.PendingSince != nil || len(got.Waits) != 0 {
+				t.Fatalf("reopen left stale supervision state: %+v", got)
+			}
+			if string(got.Reviews) == "" || string(got.Reviews) == "[]" {
+				t.Fatalf("reopen dropped review history: %s", string(got.Reviews))
+			}
+		})
+	}
+}

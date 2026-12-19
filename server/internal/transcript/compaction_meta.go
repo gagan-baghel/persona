@@ -2,6 +2,7 @@ package transcript
 
 import (
 	"strings"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -49,4 +50,41 @@ func CompactionSuffixOnly(items []proto.Item, closeIndex int) bool {
 		}
 	}
 	return sawNotice
+}
+
+// CompactionTailNoticeAt reports whether items ends with a closed turn
+// (turn_duration or InterruptedNotice) followed solely by compaction
+// maintenance meta containing at least one compaction notice. When true, it
+// returns the closed turn key and the latest compaction notice timestamp.
+// A compaction that happens during a real open turn (with a user prompt,
+// assistant output, tool call, or wake after the previous close) returns ok=false.
+func CompactionTailNoticeAt(items []proto.Item) (turnKey string, noticeAt time.Time, ok bool) {
+	closeIndex := -1
+	for i := len(items) - 1; i >= 0; i-- {
+		it := items[i]
+		if it.Kind == "turn_duration" {
+			turnKey = it.ID
+			if d := it.TurnDuration; d != nil && d.TurnID != "" {
+				turnKey = d.TurnID
+			}
+			closeIndex = i
+			break
+		}
+		if it.Kind == proto.KindNotice && it.Text == InterruptedNotice {
+			turnKey = it.ID
+			closeIndex = i
+			break
+		}
+		meta, compact := IsCompactionMetaItem(it)
+		if !meta {
+			return "", time.Time{}, false
+		}
+		if compact && it.TS.After(noticeAt) {
+			noticeAt = it.TS
+		}
+	}
+	if closeIndex < 0 || !CompactionSuffixOnly(items, closeIndex) {
+		return "", time.Time{}, false
+	}
+	return turnKey, noticeAt, true
 }

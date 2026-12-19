@@ -1535,6 +1535,9 @@ func (s *Service) reportNowSignal(ctx context.Context, t Todo, machine, session,
 	}
 	done := effectiveKind == upReportDone && (current.Phase != assistantwire.TaskPhaseWaiting || current.WaitState == nil)
 	if done {
+		if current.ID != "" {
+			t = current
+		}
 		s.recordBriefCompletion(ctx, t, briefCompletionReport, now)
 	}
 	s.progressReported(machine, session, len(evidence), step, now) // evidence or a later step is progress (supervise_progress.go)
