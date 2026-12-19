@@ -147,8 +147,8 @@ func TestTodoIDTakeoverStartsANewSupervisionRound(t *testing.T) {
 	}
 }
 
-// More work sent to an accepted task's Agent reopens it and clears the prior accepted state so the new round's
-// completion is recorded and judged, while keeping the prior acceptance in review history.
+// The rule stays for what it was made for: more work sent to an accepted task's Agent reopens it while its acceptance
+// stands (#3156, #7539), and so does a Reopen by hand; neither is a plan's new Agent.
 func TestMoreWorkForAnAcceptedTaskKeepsItsAcceptance(t *testing.T) {
 	s, f, accepted := acceptedPlanTask(t, nil)
 	if err := sendTo(t, s, "agent_send", "conv1", "Also attach the dark screenshot"); err != nil {
@@ -157,7 +157,7 @@ func TestMoreWorkForAnAcceptedTaskKeepsItsAcceptance(t *testing.T) {
 	longTurn(s, f, "working", "")
 	waitFor(t, "the reopen", func() bool { return todoNow(s, accepted.ID).DoneAt == nil })
 	got := todoNow(s, accepted.ID)
-	if got.Supervision.State != "" || len(got.Supervision.Reviews) == 0 || got.Supervision.Reviews[len(got.Supervision.Reviews)-1].Verdict != reviewAccepted {
-		t.Fatalf("reopened accepted task did not clear state while retaining review history: %+v", got.Supervision)
+	if got.Supervision.State != reviewAccepted || !acceptanceStands(got) {
+		t.Fatalf("more work for the accepted task dropped its acceptance: %+v", got.Supervision)
 	}
 }

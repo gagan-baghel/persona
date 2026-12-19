@@ -390,21 +390,19 @@ func (v *Supervision) reviewerReworkRounds(reopenedAt *time.Time) int {
 
 // resetReopenedUserCheck mirrors the store's reopen and also reads rows written before the ledger reset was atomic.
 // A review written after the reopen starts a fresh check.
-func (t *Todo) resetReopenedUserCheck(resetAt time.Time, reopened ...bool) {
+func (t *Todo) resetReopenedUserCheck(resetAt time.Time) {
 	v := t.Supervision
-	if v == nil {
+	if t.DoneAt != nil || t.ReopenedAt == nil || v == nil || v.State != reviewUserCheck {
 		return
 	}
 	reviewedAt := v.UpdatedAt
-	if n := len(v.Reviews); n > 0 && (v.State != reviewUserCheck || userCheckAsked(*t)) {
-		reviewedAt = v.Reviews[n-1].At
+	if userCheckAsked(*t) {
+		reviewedAt = v.Reviews[len(v.Reviews)-1].At
 	}
-	if roundbind.ResetReopenedSupervisionState(v.State, t.DoneAt != nil, t.ReopenedAt, reviewedAt, len(reopened) > 0 && reopened[0]) {
+	if reviewedAt.Before(*t.ReopenedAt) {
 		t.Supervision = v.clone()
-		if v.State != reviewUserCheck {
-			t.Supervision.Round, t.Supervision.StalledReworkRounds, t.Supervision.Waits = 0, 0, nil
-		}
-		t.Supervision.State, t.Supervision.PendingSince, t.Supervision.ResumedAt = "", nil, nil
+		t.Supervision.State = ""
+		t.Supervision.PendingSince = nil
 		t.Supervision.UpdatedAt = maxTime(v.UpdatedAt, resetAt)
 	}
 }

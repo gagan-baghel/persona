@@ -88,3 +88,22 @@ func CompactionTailNoticeAt(items []proto.Item) (turnKey string, noticeAt time.T
 	}
 	return turnKey, noticeAt, true
 }
+
+// HasOpenTurn reports whether items contains an unclosed turn (a user prompt, assistant output,
+// tool call/result, thinking, image, wake, task notice, or injected item) after the latest native
+// turn end (turn_duration or InterruptedNotice). Empty transcripts or transcripts containing only
+// notices/compaction meta after a closed turn return false.
+func HasOpenTurn(items []proto.Item) bool {
+	for i := len(items) - 1; i >= 0; i-- {
+		it := items[i]
+		switch {
+		case it.Kind == "turn_duration", it.Kind == proto.KindNotice && it.Text == InterruptedNotice:
+			return false
+		case it.Kind == proto.KindText, it.Kind == proto.KindToolUse, it.Kind == proto.KindToolResult,
+			it.Kind == proto.KindThinking, it.Kind == proto.KindImage,
+			it.Role == "user", it.Wake, it.Task != nil, it.Injected != nil:
+			return true
+		}
+	}
+	return false
+}

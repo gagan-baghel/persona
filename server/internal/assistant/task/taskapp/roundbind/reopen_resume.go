@@ -7,29 +7,31 @@ import (
 	"github.com/nwverse/persona/server/internal/transcript"
 )
 
+// Actions returned by DecideRecoveredTurn when recoverUnjudgedResumed matches the latest closed
+// transcript turn to the turn ledger entry.
 const (
+	// StoppedResumedWait keeps resumed_at and records only in-memory dedup (markResumedLooked)
+	// because a judgment retry or deferred action is still pending on the ledger.
 	StoppedResumedWait = iota
+	// StoppedResumedKeepRecovered keeps resumed_at and records durable dedup (markResumedRecovered)
+	// across restarts because the latest closed turn was interrupted with no later done report.
+	StoppedResumedKeepRecovered
+	// StoppedResumedClear clears stale resumed_at and records durable dedup.
 	StoppedResumedClear
+	// StoppedResumedResume records durable dedup and resumes judging an unjudged closed turn.
 	StoppedResumedResume
+	// StoppedResumedRejudge discards a stale judgment, records durable dedup, and re-judges.
 	StoppedResumedRejudge
+	// StoppedResumedAutoFinish records durable dedup and judges a post-turn done report.
 	StoppedResumedAutoFinish
 )
 
-// ResetReopenedSupervisionState reports whether reopening an open todo should clear a prior
-// user_check, accepted, or cancelled supervision state back to active work.
-func ResetReopenedSupervisionState(state string, done bool, reopenedAt *time.Time, reviewedAt time.Time, reopened bool) bool {
-	if done || reopenedAt == nil {
-		return false
-	}
-	switch state {
-	case "user_check":
-		return reviewedAt.Before(*reopenedAt)
-	case "accepted", "cancelled":
-		return reopened || !reviewedAt.After(*reopenedAt)
-	default:
-		return false
-	}
-}
+// idleCompactionMaxSkew bounds the transcript-tail fallback for older nodes that do not emit an
+// explicit proto.Compaction flag so an older compaction notice can never match a later real prompt.
+const (
+	idleCompactionBackWindow    = 30 * time.Second
+	idleCompactionForwardWindow = 5 * time.Second
+)
 
 // EffectiveReopenedWork returns the effective work timestamp for a reopened task when an in-memory
 // working start is missing or predates reopenedAt, using a post-reopen report_to_supervisor(done)
@@ -58,29 +60,71 @@ func IsStandaloneCompactionRow(c *proto.Compaction, status string, updatedAt tim
 		status == proto.StatusWorking && !updatedAt.After(*c.FinishedAt)
 }
 
+// HasActiveWorkingRow reports whether any active task session row is currently working (excluding
+// explicit standalone compaction maintenance rows). Used to refuse task_review(accepted) while an
+// agent is actively working even if resumed_at has not been set yet.
+func HasActiveWorkingRow(sessions []proto.Session) bool {
+	for _, c := range sessions {
+		if (c.Status == proto.StatusWorking || c.State == proto.StateWorking) &&
+			!IsStandaloneCompactionRow(c.Compaction, c.Status, c.UpdatedAt) {
+			return true
+		}
+	}
+	return false
+}
+
 // IsIdleCompactionListEdge reports whether a session-list working edge on an idle supervised task
-// corresponds solely to a trailing compaction notice after an already-closed turn.
-func IsIdleCompactionListEdge(items []proto.Item, rev int64, at time.Time, hasTurn bool, turnKey string, turnRev int64) bool {
+// corresponds solely to a recent trailing compaction notice after an already-closed turn.
+// Both the compaction notice timestamp and the session row timestamp must be non-zero and within
+// the bounded skew window so an older compaction never suppresses a later real prompt.
+func IsIdleCompactionListEdge(items []proto.Item, at time.Time, hasTurn bool, turnKey string) bool {
 	key, noticeAt, ok := transcript.CompactionTailNoticeAt(items)
-	if !ok {
+	if !ok || noticeAt.IsZero() || at.IsZero() {
 		return false
 	}
-	if hasTurn && turnKey == key && rev > 0 && rev != turnRev {
-		return true
+	if hasTurn && turnKey != "" && turnKey != key {
+		return false
 	}
-	return !noticeAt.IsZero() && (at.IsZero() || !noticeAt.Before(at.Add(-30*time.Second)))
+	return !noticeAt.Before(at.Add(-idleCompactionBackWindow)) && !noticeAt.After(at.Add(idleCompactionForwardWindow))
+}
+
+// LastSendAfterReview returns the latest delivered-send timestamp from a supervision FollowedUpAt
+// (counted only when strictly after the latest review timestamp so task_review writes are excluded)
+// and any additional in-flight or unsettled send timestamps.
+func LastSendAfterReview(followedUpAt *time.Time, lastReviewAt time.Time, extra ...time.Time) time.Time {
+	var latest time.Time
+	if followedUpAt != nil && (lastReviewAt.IsZero() || followedUpAt.After(lastReviewAt)) {
+		latest = *followedUpAt
+	}
+	for _, ts := range extra {
+		if ts.After(latest) {
+			latest = ts
+		}
+	}
+	return latest
 }
 
 // CanReconcileStoppedResumed reports whether task_review(accepted) may reconcile a stopped task's
-// resumed_at marker instead of refusing immediately.
-func CanReconcileStoppedResumed(resumedAt *time.Time, turnStartHeard bool, progressKind string, progressAt time.Time) bool {
+// resumed_at marker instead of refusing immediately. A delivered send after resumedAt keeps
+// refusal active until a subsequent turn ends after that send.
+func CanReconcileStoppedResumed(resumedAt *time.Time, turnStartHeard bool, progressKind string, progressAt, lastSendAt, turnEndedAt time.Time) bool {
 	if resumedAt == nil {
+		return false
+	}
+	if !lastSendAt.IsZero() && lastSendAt.After(*resumedAt) && !turnEndedAt.After(lastSendAt) {
 		return false
 	}
 	if progressKind == "done" && !progressAt.Before(*resumedAt) {
 		return true
 	}
 	return !turnStartHeard
+}
+
+// ShouldFinishOpenForAccept reports whether recoverUnjudgedResumedIn (in forAccept mode) may clear
+// a stale resumed_at marker when no native closed turn end is found. It returns false whenever the
+// transcript has an open turn or is awaiting an answer, keeping accept refused over in-flight work.
+func ShouldFinishOpenForAccept(forAccept, awaitingAnswer bool, items []proto.Item) bool {
+	return forAccept && !awaitingAnswer && !transcript.HasOpenTurn(items)
 }
 
 // ShouldRejudgeTurn reports whether an existing turn ledger judgment is stale for the current
@@ -93,14 +137,16 @@ func ShouldRejudgeTurn(judgedAt time.Time, judgedSkip string, runCurrent bool, p
 }
 
 // DecideRecoveredTurn chooses the reconciliation action when recoverUnjudgedResumed finds that the
-// agent's latest closed turn matches the ledger entry.
+// agent's latest closed turn matches the ledger entry. Interrupted turns without a later done
+// report return StoppedResumedKeepRecovered (durable dedup, keeping resumed_at set); deferred
+// actions and judge-failure backoffs return StoppedResumedWait (in-memory dedup).
 func DecideRecoveredTurn(turnDone, turnInterrupted, deferred, hasJudgeFailures, hasJudged bool, judgedAt time.Time, judgedSkip string, runCurrent bool, turnAt time.Time, progKind string, progAt time.Time, skipEmpty bool) int {
 	if !turnDone {
 		if progKind == "done" && progAt.After(turnAt) && skipEmpty {
 			return StoppedResumedAutoFinish
 		}
 		if turnInterrupted {
-			return StoppedResumedWait
+			return StoppedResumedKeepRecovered
 		}
 		return StoppedResumedClear
 	}
@@ -129,4 +175,163 @@ func BriefCompletionRound(baseRound string, baseStart time.Time, prevCompletionA
 		return baseRound + "@resumed:" + r.Format(time.RFC3339Nano), r, false
 	}
 	return "", time.Time{}, true
+}
+
+// CheckStaleAccept runs the lock-free stale-accept check for task_review(accepted): it always
+// refuses when an active non-compaction agent row is working, reconciles stopped unjudged resumed
+// rounds when needed, and re-evaluates refusal afterward.
+func CheckStaleAccept(working, hasResumed bool, workingErr func() error, refusal func() error, reconcile func()) error {
+	if working {
+		return workingErr()
+	}
+	if !hasResumed {
+		return nil
+	}
+	if err := refusal(); err == nil {
+		return nil
+	}
+	reconcile()
+	return refusal()
+}
+
+// FinishStoppedResumed attempts one completion judgment for a post-resume done report when
+// eligible, then clears stale resumed_at if no judgment is settling, failed, or deferred and the
+// work timestamp is still current.
+func FinishStoppedResumed(resumedAt time.Time, progKind string, progAt time.Time, skipEmpty bool, settling, stillSameResumed, canClear func() bool, autoFinish, clearResumed func()) {
+	if progKind == "done" && !progAt.Before(resumedAt) && skipEmpty && !settling() {
+		autoFinish()
+		if !stillSameResumed() {
+			return
+		}
+	}
+	if !settling() && canClear() {
+		clearResumed()
+	}
+}
+
+// ApplyRecoveredTurnAction dispatches the DecideRecoveredTurn outcome to its host callbacks.
+func ApplyRecoveredTurnAction(action int, markLooked, markRecovered, clearResumed, autoFinish, discardJudgment, resume func()) {
+	switch action {
+	case StoppedResumedWait:
+		markLooked()
+	case StoppedResumedKeepRecovered:
+		markRecovered()
+	case StoppedResumedClear:
+		clearResumed()
+		markRecovered()
+	case StoppedResumedAutoFinish:
+		markRecovered()
+		autoFinish()
+	case StoppedResumedRejudge:
+		discardJudgment()
+		markRecovered()
+		resume()
+	case StoppedResumedResume:
+		markRecovered()
+		resume()
+	}
+}
+
+// RecoveredSettleOutcome describes the result of settleTurn during resumed-round recovery, matching
+// assistant.turnSettle order (refused=0, later=1, held=2, taken=3).
+const (
+	RecoveredSettleRefused = iota
+	RecoveredSettleLater
+	RecoveredSettleHeld
+	RecoveredSettleTaken
+)
+
+// DispatchRecoveredTurn orchestrates the transcript-based recovery branches for an unjudged
+// resumed round once all agents are settled and the target transcript has been read.
+func DispatchRecoveredTurn(
+	forAccept, closed, awaitingAnswer, interruptedItems, provenStopped, matchesLedger, ledgerInterrupted, needsNativeEmit bool,
+	items []proto.Item,
+	finishOpenAccept, markLooked, markRecovered, emitNative, settleInterrupted, decideMatched func(),
+	settleTurn func() int,
+	clearResumed, recordRetry, afterSettleTaken func(),
+) {
+	if !closed || awaitingAnswer {
+		if ShouldFinishOpenForAccept(forAccept, awaitingAnswer, items) {
+			finishOpenAccept()
+		} else {
+			markLooked()
+		}
+		return
+	}
+	if interruptedItems {
+		if matchesLedger && ledgerInterrupted {
+			if needsNativeEmit {
+				emitNative()
+			}
+			markRecovered()
+			return
+		}
+		if !provenStopped {
+			settleInterrupted()
+			markRecovered()
+			return
+		}
+		markLooked()
+		return
+	}
+	if matchesLedger {
+		if ledgerInterrupted && needsNativeEmit {
+			emitNative()
+		}
+		decideMatched()
+		return
+	}
+	switch settleTurn() {
+	case RecoveredSettleRefused:
+		// A stopped turn refused by settleTurn (already handled or not eligible) cannot advance further;
+		// clear resumed_at so task_review(accepted) is not refused forever.
+		clearResumed()
+		markRecovered()
+	case RecoveredSettleLater:
+		recordRetry()
+	case RecoveredSettleHeld:
+		markLooked()
+	default:
+		markRecovered()
+		afterSettleTaken()
+	}
+}
+
+// ProgressSnapshot returns the supervision progress kind and timestamp, or zero values when absent.
+func ProgressSnapshot(has bool, kind string, at time.Time) (string, time.Time) {
+	if !has {
+		return "", time.Time{}
+	}
+	return kind, at
+}
+
+// InterruptedSinceResumed reports whether a turnInterrupted ledger entry blocks accept reconciliation
+// (interrupted at or after resumedAt-1s with no later done report).
+func InterruptedSinceResumed(known, interrupted bool, turnAt, resumedAt time.Time, progKind string, progAt time.Time) bool {
+	return known && interrupted && !turnAt.Before(resumedAt.Add(-time.Second)) && !(progKind == "done" && progAt.After(turnAt))
+}
+
+// ReconcileStoppedResumed evaluates all stop/send/interrupt guards for task_review(accepted) and
+// runs finish when no active unsuperseded agents remain or recover when stopped agents exist.
+// reachAgents is evaluated lazily only after every guard passes.
+func ReconcileStoppedResumed(resumedAt time.Time, progKind string, progAt time.Time, known, turnDone, turnInterrupted bool, turnAt time.Time, heard, settling, timer, queued, startOnWay bool, followedUpAt *time.Time, lastRev time.Time, extraSends []time.Time, reachAgents func() (hasActive, reached bool), finish, recover func()) {
+	if InterruptedSinceResumed(known, turnInterrupted, turnAt, resumedAt, progKind, progAt) || settling || timer || queued || startOnWay {
+		return
+	}
+	var turnEndedAt time.Time
+	if known && turnDone {
+		turnEndedAt = turnAt
+	}
+	if !CanReconcileStoppedResumed(&resumedAt, heard, progKind, progAt, LastSendAfterReview(followedUpAt, lastRev, extraSends...), turnEndedAt) {
+		return
+	}
+	hasActive, reached := reachAgents()
+	if !reached {
+		return
+	}
+	if !hasActive {
+		finish()
+		return
+	}
+	recover()
 }

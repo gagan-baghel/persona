@@ -588,14 +588,19 @@ func briefFromView(v TaskBrief) *taskBrief {
 	return &taskBrief{rec: v.briefRecord, st: briefState{Log: v.Log, Result: v.Result}}
 }
 
+// recordBriefCompletion keeps the first active completion of the current task_plan round. report_to_supervisor is
+// normally earliest; recordBriefResult covers supervisor acceptance and judgeClose when no such report arrived.
 func (s *Service) recordBriefCompletion(ctx context.Context, t Todo, source string, now time.Time) {
 	brief, ok := s.briefOfTodo(t.ID)
 	if !ok || t.Supervision == nil || t.StartError != "" {
 		return
 	}
 	tb := briefFromView(brief)
-	if _, src, _ := tb.estimateState(); src == "" || (s.briefTip(brief.ID) != "" && s.briefTip(brief.ID) != t.ID) {
-		return
+	if _, estimateSource, _ := tb.estimateState(); estimateSource == "" {
+		return // manual and pre-feature work has no automatic estimate history
+	}
+	if tip := s.briefTip(brief.ID); tip != "" && tip != t.ID {
+		return // a late report from a superseded leg is not this brief's completion
 	}
 	roundID, start, ok := tb.RoundFor(t.ID, t.ReopenedAt)
 	if !ok {
@@ -610,7 +615,7 @@ func (s *Service) recordBriefCompletion(ctx context.Context, t Todo, source stri
 		return
 	}
 	now = cmp.Or(now, time.Now().UTC())
-	actual := max(1, int((now.Sub(start)+time.Minute-1)/time.Minute))
+	actual := max(1, int((now.Sub(start)+time.Minute-1)/time.Minute)) // sub-minute work and an equal timestamp both remain a real, nonzero sample
 	ev := BriefEvent{At: now.UTC(), Kind: briefEventCompletion, Todo: t.ID, Source: source, RoundID: roundID, ActualMinutes: actual}
 	if _, changed, err := s.changeBrief(ctx, brief.ID, func(current *taskBrief) bool {
 		if current.CompletionFor(roundID, t.ID) != nil {
@@ -621,7 +626,7 @@ func (s *Service) recordBriefCompletion(ctx context.Context, t Todo, source stri
 	}); err != nil {
 		s.logf("task %s: completion duration: %v", t.ID, err)
 	} else if changed {
-		s.clearEstimateDue(t.ID)
+		s.clearEstimateDue(t.ID) // a queued deadline must not arrive after the active done report
 		s.todosChanged(ctx)
 		s.learnAcceptedEstimate(ctx, t.ID)
 	}

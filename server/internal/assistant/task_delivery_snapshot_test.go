@@ -178,7 +178,7 @@ func TestSnapshotReopenedAcceptedLiveDoesNotAwaitReview(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.setTaskDelivery(ctx, accepted.ID, TodoDelivery{State: deliveryLive, At: time.Now()})
-	if got := todoNow(s, accepted.ID); got.DoneAt != nil || got.ReopenedAt == nil || got.Supervision.State != "" {
+	if got := todoNow(s, accepted.ID); got.DoneAt != nil || got.ReopenedAt == nil || !acceptanceStands(got) {
 		t.Fatalf("reopened acceptance fixture = %+v", got)
 	}
 	ordinary, err := s.createTodo(ctx, "Ordinary unaccepted live", "", "conv1", "")
@@ -189,14 +189,14 @@ func TestSnapshotReopenedAcceptedLiveDoesNotAwaitReview(t *testing.T) {
 	s.setTaskDelivery(ctx, ordinary.ID, TodoDelivery{State: deliveryLive, At: time.Now()})
 
 	got := snapshotStatesForTest(s, ctx)
-	if got[accepted.ID].State != "已交付·待看" || got[accepted.ID].Health != "已交付·待看" {
-		t.Fatalf("reopened live projection = %+v, want awaiting review", got[accepted.ID])
+	if got[accepted.ID].State != "已完成" || got[accepted.ID].Health != "正常" {
+		t.Fatalf("reopened accepted live projection = %+v, want completed/normal", got[accepted.ID])
 	}
 	if got[ordinary.ID].State != "已交付·待看" || got[ordinary.ID].Health != "已交付·待看" {
 		t.Fatalf("ordinary unaccepted live control = %+v", got[ordinary.ID])
 	}
 
-	// A new working stretch stays active.
+	// Acceptance files only work at rest; a new working stretch stays active.
 	f.setSessions("box", proto.Session{SessionID: "s1", MachineID: "box", Status: proto.StatusWorking, State: proto.StateWorking, UpdatedAt: time.Now()})
 	if got := snapshotStatesForTest(s, ctx)[accepted.ID]; got.State != "在做" || got.Health != "正常" {
 		t.Fatalf("reopened accepted working control = %+v", got)

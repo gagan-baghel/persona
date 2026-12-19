@@ -196,21 +196,10 @@ func TestAcceptedTaskFollowUpIsNotStoppedShort(t *testing.T) {
 	f.setItems(text("assistant", fullReport), text("user", "顺手把 README 也改一下"), text("assistant", "README 改了一半"))
 	agentTurn(s, f, proto.StatusWorking, "", 0)
 	reopened := todoNow(s, todo.ID)
-	if reopened.DoneAt != nil || reopened.Supervision.State != "" {
-		t.Fatalf("not reopened off accepted by its agent's work: %+v %+v", reopened, reopened.Supervision)
+	if reopened.DoneAt != nil || reopened.Supervision.State != reviewAccepted {
+		t.Fatalf("not reopened by its agent's work: %+v %+v", reopened, reopened.Supervision)
 	}
-	// A reopened task's non-done stop reaches the supervisor and clears resumed_at so it cannot deadlock.
-	s.superviseJudged(ctx, reopened, time.Now(), taskDoneCheck{Verdict: verdictNotDone, Reason: "还差一处"}, nil)
-	if k := stopSignals(s, todo.ID); k != sigIdle {
-		t.Fatalf("an open reopened task's stop: %q", k)
-	}
-	// A legacy pre-upgrade ledger left on reviewAccepted still does not tell stopped-short, and clears resumed_at.
-	if _, _, err := s.updateSupervision(ctx, todo.ID, func(v *Supervision) bool { v.State = reviewAccepted; return true }); err != nil {
-		t.Fatal(err)
-	}
-	s.supervise.mu.Lock()
-	delete(s.supervise.pending, todo.ID+"|"+sigIdle)
-	s.supervise.mu.Unlock()
+	// That work judged not finished, unsure or not at all: the supervisor is not told (signal is synchronous).
 	for _, j := range []struct {
 		c   taskDoneCheck
 		err error
@@ -219,11 +208,31 @@ func TestAcceptedTaskFollowUpIsNotStoppedShort(t *testing.T) {
 		{taskDoneCheck{Verdict: verdictUnsure, Reason: "看不出"}, nil},
 		{taskDoneCheck{}, errors.New("judge: 400")},
 	} {
-		s.superviseJudged(ctx, todoNow(s, todo.ID), time.Now(), j.c, j.err)
+		s.superviseJudged(ctx, reopened, time.Now(), j.c, j.err)
 		if k := stopSignals(s, todo.ID); k != "" {
 			t.Fatalf("%+v %v: told %s", j.c, j.err, k)
 		}
 	}
+	// The same stop of a task never reviewed is told (the guard is only for one closed by review). The judgment reads
+	// the task as it is now (#21624), so the ledger itself goes back to unreviewed for this, then to accepted again.
+	setReviewState := func(state string) {
+		t.Helper()
+		if _, _, err := s.updateSupervision(ctx, todo.ID, func(v *Supervision) bool {
+			v.State = state
+			return true
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setReviewState("")
+	s.superviseJudged(ctx, todoNow(s, todo.ID), time.Now(), taskDoneCheck{Verdict: verdictNotDone, Reason: "还差一处"}, nil)
+	if k := stopSignals(s, todo.ID); k != sigIdle {
+		t.Fatalf("an open task's stop: %q", k)
+	}
+	setReviewState(reviewAccepted)
+	s.supervise.mu.Lock()
+	delete(s.supervise.pending, todo.ID+"|"+sigIdle)
+	s.supervise.mu.Unlock()
 
 	f.judge = `{"verdict":"done","reason":"README 也改好了"}`
 	agentTurn(s, f, proto.StatusWorking, "", 0)

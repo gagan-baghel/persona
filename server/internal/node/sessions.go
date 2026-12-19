@@ -926,30 +926,26 @@ func sortNewestFirst(list []proto.Session) {
 }
 
 func (n *Node) claudeTranscriptOpen(id, path string, pass *codexListPass) bool {
-	if p := cmp.Or(path, n.transcriptPathIn(id, pass)); p != "" {
-		if st, err := pass.stat(p); err == nil {
-			return n.meta(p, st).claudeTurn && !n.meta(p, st).turnClosed
-		}
-	}
-	return false
+	p := cmp.Or(path, n.transcriptPathIn(id, pass))
+	st, err := pass.stat(p)
+	return p != "" && err == nil && n.meta(p, st).claudeTurn && !n.meta(p, st).turnClosed
 }
 func (n *Node) decorate(s *proto.Session) { n.decorateIn(s, nil) }
+
+// decorateIn is decorate looking up through a list pass (codexListPass; nil: each time).
 func (n *Node) decorateIn(s *proto.Session, pass *codexListPass) {
-	s.AlsoOpenIn = n.alsoOpenIn(s.SessionID)
+	s.AlsoOpenIn = n.alsoOpenIn(s.SessionID) // live in another host too (ownership.go)
 	if s.PaneID != "" && s.Host == "" {
-		s.Host = host.ParsePane(s.PaneID).Kind
+		s.Host = host.ParsePane(s.PaneID).Kind // the host it runs in (#2576)
 	}
 	st, hasState := n.decorateState(s, true)
 	if hasState {
 		s.Compaction = st.Compaction
-		s.SetEngineHistory(st.EngineHistory)
+		s.SetEngineHistory(st.EngineHistory) // engine_switch.go
 	}
-	var pc time.Time
-	if c, ok := n.ccPlugins.compaction(s.SessionID); ok {
-		pc = c.Started
-	}
-	n.hooks.ApplyIdleCompaction(s, pc, func() bool { return n.claudeTranscriptOpen(s.SessionID, "", pass) }, processAlive, time.Now())
-	n.decorateModelRecovery(s)
+	pc, _ := n.ccPlugins.compaction(s.SessionID)
+	n.hooks.ApplyIdleCompaction(s, pc.Started, func() bool { return n.claudeTranscriptOpen(s.SessionID, "", pass) }, processAlive, time.Now())
+	n.decorateModelRecovery(s) // node-owned recovery marker, and the shipped fallback-card projection (#7824)
 	n.decorateAssistantExitError(s)
 	if hasState && st.TaskExecution {
 		classifyTaskTurnFailure(s)
@@ -958,29 +954,35 @@ func (n *Node) decorateIn(s *proto.Session, pass *codexListPass) {
 	if !hasState {
 		ps = s.PendingSwitchValue()
 	}
-	if ps = cmp.Or(ps, n.unrecordedSwitch(s.SessionID)); ps != nil && time.Since(ps.At) > switchMaxAge {
-		ps = nil
+	if ps == nil {
+		ps = n.unrecordedSwitch(s.SessionID)
+	}
+	if ps != nil && time.Since(ps.At) > switchMaxAge {
+		ps = nil // dropped by the next message that would carry it out: not shown as waiting meanwhile
 	}
 	var model *proto.QueuedModel
 	if ps == nil {
 		model = n.queuedModelRow(s.SessionID)
 	}
 	s.SetPendingChanges(ps, model)
-	s.Launcher = cmp.Or(s.Launcher, n.inferLauncher(s.SessionID))
+	if s.Launcher == "" {
+		s.Launcher = n.inferLauncher(s.SessionID)
+	}
 	n.setTerminalQuotaScope(s)
-	n.normalizeSessionRowModel(s)
+	n.normalizeSessionRowModel(s) // keep the echoed model for display, clearing stand-in markers ("<synthetic>")
 	n.applyLauncherContextWindow(s, pass)
 	if s.Title == "" && s.HerdrTabName() == "" {
 		s.Title = filepath.Base(s.Cwd)
 	}
-	s.BypassAvailable = n.hooks.CanBypass(s.SessionID)
 	if (s.Agent == "" || s.Agent == "claude") && s.Status != proto.StatusOffline && s.Status != proto.StatusInterrupted {
-		s.BypassAvailable, _ = n.canBypassKnownIn(nil, s.SessionID, pass)
+		s.BypassAvailable, _ = n.canBypassKnownIn(nil, s.SessionID, pass) // modes.go claudeCanBypass
+	} else {
+		s.BypassAvailable = n.hooks.CanBypass(s.SessionID)
 	}
 	if !s.AgentIntroduced() && s.IsAgentIntroduced() {
 		s.SetAgentIntroduced(true)
 	}
-	n.modeRestartRow(s)
+	n.modeRestartRow(s) // mode_restart.go
 	n.ultracodeRow(s, pass)
 	n.wakeEffortChange(s)
 	n.assistantRewindCaps(s, st, pass)

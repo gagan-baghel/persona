@@ -1,0 +1,279 @@
+package roundbind
+
+import (
+	"testing"
+	"time"
+
+	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/transcript"
+)
+
+func TestEffectiveReopenedWork(t *testing.T) {
+	t0 := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
+	reopen := t0.Add(time.Minute)
+	doneAt := reopen.Add(30 * time.Second)
+	resumed := reopen.Add(15 * time.Second)
+
+	// Already worked after reopen: kept verbatim.
+	if w, ok := EffectiveReopenedWork(&reopen, doneAt, true, &resumed, "done", doneAt); !ok || !w.Equal(doneAt) {
+		t.Fatalf("worked after reopen = (%v, %v)", w, ok)
+	}
+	// Missing in-memory work after restart: uses post-reopen done report first.
+	if w, ok := EffectiveReopenedWork(&reopen, time.Time{}, false, &resumed, "done", doneAt); !ok || !w.Equal(doneAt) {
+		t.Fatalf("post-reopen done report = (%v, %v), want %v", w, ok, doneAt)
+	}
+	// No done report yet: falls back to post-reopen resumed_at.
+	if w, ok := EffectiveReopenedWork(&reopen, t0, true, &resumed, "", time.Time{}); !ok || !w.Equal(resumed) {
+		t.Fatalf("post-reopen resumed_at = (%v, %v), want %v", w, ok, resumed)
+	}
+	// Nothing after reopen: unchanged.
+	if w, ok := EffectiveReopenedWork(&reopen, t0, true, &t0, "done", t0); !ok || !w.Equal(t0) {
+		t.Fatalf("pre-reopen markers should not override = (%v, %v)", w, ok)
+	}
+}
+
+func TestIsStandaloneCompactionRowAndHasActiveWorkingRow(t *testing.T) {
+	now := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
+	fin := now.Add(2 * time.Second)
+	running := &proto.Compaction{State: proto.CompactionRunning, StartedAt: now}
+	done := &proto.Compaction{State: proto.CompactionDone, StartedAt: now, FinishedAt: &fin}
+
+	if !IsStandaloneCompactionRow(running, proto.StatusWorking, now) {
+		t.Fatal("CompactionRunning row must be standalone compaction")
+	}
+	if !IsStandaloneCompactionRow(done, proto.StatusWorking, fin) {
+		t.Fatal("lagging working poll at CompactionDone FinishedAt must be standalone compaction")
+	}
+	if IsStandaloneCompactionRow(done, proto.StatusWorking, fin.Add(time.Second)) {
+		t.Fatal("working poll after CompactionDone FinishedAt must not be standalone compaction")
+	}
+	if IsStandaloneCompactionRow(nil, proto.StatusWorking, now) {
+		t.Fatal("plain working row without Compaction flag must not be standalone compaction")
+	}
+
+	if HasActiveWorkingRow([]proto.Session{
+		{SessionID: "s1", Status: proto.StatusWorking, State: proto.StateWorking, Compaction: running, UpdatedAt: now},
+		{SessionID: "s2", Status: proto.StatusIdle, State: proto.StateIdle, UpdatedAt: now},
+	}) {
+		t.Fatal("standalone compaction + idle rows must not report active working")
+	}
+	if !HasActiveWorkingRow([]proto.Session{
+		{SessionID: "s1", Status: proto.StatusWorking, State: proto.StateWorking, UpdatedAt: now},
+	}) {
+		t.Fatal("non-compaction working row must report active working")
+	}
+}
+
+func TestIsIdleCompactionListEdge(t *testing.T) {
+	t0 := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
+	cAt := t0.Add(time.Minute)
+	closedAndCompacted := []proto.Item{
+		{ID: "u1", Role: "user", Kind: proto.KindText, Text: "fix", TS: t0.Add(-time.Second)},
+		{ID: "d1", Role: "system", Kind: "turn_duration", TS: t0},
+		{ID: "cb1", Role: "system", Kind: proto.KindNotice, Text: transcript.CompactedNotice, Compact: &proto.Compact{Trigger: "auto"}, TS: cAt},
+		{ID: "cs1", Role: "system", Kind: proto.KindNotice, Text: transcript.CompactSummaryNotice, TS: cAt.Add(100 * time.Millisecond)},
+	}
+
+	if !IsIdleCompactionListEdge(closedAndCompacted, cAt.Add(500*time.Millisecond), true, "d1") {
+		t.Fatal("recent compaction tail matching ledger turn key must match")
+	}
+	// Hours-old compaction must NOT match a later real prompt even when turnKey matches.
+	if IsIdleCompactionListEdge(closedAndCompacted, cAt.Add(2*time.Hour), true, "d1") {
+		t.Fatal("hours-old compaction must not suppress a later working list edge")
+	}
+	// Zero row timestamp must not match.
+	if IsIdleCompactionListEdge(closedAndCompacted, time.Time{}, true, "d1") {
+		t.Fatal("zero row timestamp must not match")
+	}
+	// Mismatched ledger turn key must not match.
+	if IsIdleCompactionListEdge(closedAndCompacted, cAt.Add(500*time.Millisecond), true, "d2") {
+		t.Fatal("mismatched turn key must not match")
+	}
+	// Real prompt appended after compaction must not match.
+	withPrompt := append(append([]proto.Item(nil), closedAndCompacted...),
+		proto.Item{ID: "u2", Role: "user", Kind: proto.KindText, Text: "real work", TS: cAt.Add(time.Second)},
+	)
+	if IsIdleCompactionListEdge(withPrompt, cAt.Add(time.Second), true, "d1") {
+		t.Fatal("open user prompt after compaction must not match")
+	}
+}
+
+func TestCanReconcileStoppedResumedAndLastSendAfterReview(t *testing.T) {
+	t0 := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
+	resumed := t0.Add(time.Minute)
+	doneAt := resumed.Add(10 * time.Second)
+	sendBefore := t0.Add(30 * time.Second)
+	sendAfter := doneAt.Add(5 * time.Second)
+	turnEndedAfterSend := sendAfter.Add(10 * time.Second)
+
+	// Send before resumed_at + done report after resumed_at: allowed (production RV9 shape).
+	if !CanReconcileStoppedResumed(&resumed, true, "done", doneAt, sendBefore, t0) {
+		t.Fatal("send before resumed_at must not block reconciliation")
+	}
+	// Delivered send AFTER resumed_at with no subsequent turn end: refused (M1c / RV5d).
+	if CanReconcileStoppedResumed(&resumed, true, "done", doneAt, sendAfter, t0) {
+		t.Fatal("delivered send after resumed_at must keep refusal until next turn ends")
+	}
+	// Once a turn ends after that send: allowed again.
+	if !CanReconcileStoppedResumed(&resumed, true, "done", doneAt, sendAfter, turnEndedAfterSend) {
+		t.Fatal("turn end after delivered send must lift send hold")
+	}
+	// No done report and start was heard: refused.
+	if CanReconcileStoppedResumed(&resumed, true, "", time.Time{}, time.Time{}, t0) {
+		t.Fatal("heard start without done report must stay refused")
+	}
+	// Unheard start with no post-resumed send: allowed.
+	if !CanReconcileStoppedResumed(&resumed, false, "", time.Time{}, sendBefore, t0) {
+		t.Fatal("unheard start without post-resumed send should allow reconciliation")
+	}
+
+	// LastSendAfterReview excludes FollowedUpAt equal to or older than the latest review.
+	reviewAt := t0.Add(2 * time.Minute)
+	if got := LastSendAfterReview(&reviewAt, reviewAt); !got.IsZero() {
+		t.Fatalf("FollowedUpAt from review should be ignored, got %v", got)
+	}
+	afterRev := reviewAt.Add(time.Second)
+	if got := LastSendAfterReview(&afterRev, reviewAt, sendBefore); !got.Equal(afterRev) {
+		t.Fatalf("LastSendAfterReview = %v, want %v", got, afterRev)
+	}
+}
+
+func TestShouldFinishOpenForAccept(t *testing.T) {
+	now := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
+	if !ShouldFinishOpenForAccept(true, false, nil) {
+		t.Fatal("empty transcript in forAccept mode may reconcile")
+	}
+	if ShouldFinishOpenForAccept(false, false, nil) {
+		t.Fatal("non-forAccept mode must not finish")
+	}
+	if ShouldFinishOpenForAccept(true, true, nil) {
+		t.Fatal("awaitingAnswer must stay refused")
+	}
+	openItems := []proto.Item{
+		{ID: "d1", Role: "system", Kind: "turn_duration", TS: now.Add(-time.Second)},
+		{ID: "u2", Role: "user", Kind: proto.KindText, Text: "Redo iPad layout", TS: now},
+	}
+	if ShouldFinishOpenForAccept(true, false, openItems) {
+		t.Fatal("open transcript turn must keep accept refused (M1b)")
+	}
+}
+
+func TestDecideRecoveredTurn(t *testing.T) {
+	t0 := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
+	t1 := t0.Add(time.Minute)
+
+	cases := []struct {
+		name string
+		got  int
+		want int
+	}{
+		{
+			name: "interrupted_without_done_report_keeps_durable_recovered",
+			got:  DecideRecoveredTurn(false, true, false, false, false, time.Time{}, "", true, t0, "", time.Time{}, true),
+			want: StoppedResumedKeepRecovered,
+		},
+		{
+			name: "interrupted_with_later_done_report_auto_finishes",
+			got:  DecideRecoveredTurn(false, true, false, false, false, time.Time{}, "", true, t0, "done", t1, true),
+			want: StoppedResumedAutoFinish,
+		},
+		{
+			name: "non_done_non_interrupted_clears",
+			got:  DecideRecoveredTurn(false, false, false, false, false, time.Time{}, "", true, t0, "", time.Time{}, true),
+			want: StoppedResumedClear,
+		},
+		{
+			name: "deferred_action_waits",
+			got:  DecideRecoveredTurn(true, false, true, false, true, t0, "", true, t0, "", time.Time{}, true),
+			want: StoppedResumedWait,
+		},
+		{
+			name: "judge_failures_wait",
+			got:  DecideRecoveredTurn(true, false, false, true, false, time.Time{}, "", true, t0, "", time.Time{}, true),
+			want: StoppedResumedWait,
+		},
+		{
+			name: "unjudged_done_turn_resumes",
+			got:  DecideRecoveredTurn(true, false, false, false, false, time.Time{}, "", true, t0, "", time.Time{}, true),
+			want: StoppedResumedResume,
+		},
+		{
+			name: "judged_with_skip_rejudges",
+			got:  DecideRecoveredTurn(true, false, false, false, true, t0, "reopened", true, t0, "", time.Time{}, true),
+			want: StoppedResumedRejudge,
+		},
+		{
+			name: "judged_with_newer_done_report_rejudges",
+			got:  DecideRecoveredTurn(true, false, false, false, true, t0, "", true, t0, "done", t1, true),
+			want: StoppedResumedRejudge,
+		},
+		{
+			name: "judged_current_clears",
+			got:  DecideRecoveredTurn(true, false, false, false, true, t1, "", true, t0, "done", t0, true),
+			want: StoppedResumedClear,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.got != tc.want {
+				t.Fatalf("got %d, want %d", tc.got, tc.want)
+			}
+		})
+	}
+}
+
+func TestBriefCompletionRound(t *testing.T) {
+	t0 := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
+	prev := t0.Add(time.Minute)
+	resumed := prev.Add(30 * time.Second)
+
+	id, start, skip := BriefCompletionRound("r1", t0, nil, "report_to_supervisor", nil)
+	if skip || id != "r1" || !start.Equal(t0) {
+		t.Fatalf("first completion = (%q, %v, %v)", id, start, skip)
+	}
+	id, start, skip = BriefCompletionRound("r1", t0, &prev, "report_to_supervisor", &resumed)
+	if skip || id == "r1" || !start.Equal(resumed) {
+		t.Fatalf("resumed completion = (%q, %v, %v)", id, start, skip)
+	}
+	if _, _, skip = BriefCompletionRound("r1", t0, &prev, "report_to_supervisor", &prev); !skip {
+		t.Fatal("same-round duplicate report must be skipped")
+	}
+	if _, _, skip = BriefCompletionRound("r1", t0, &prev, "task_review", &resumed); !skip {
+		t.Fatal("non-report source on already-completed round must be skipped")
+	}
+}
+
+func TestDispatchRecoveredTurnAndReconcileStoppedResumed(t *testing.T) {
+	t0 := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
+	resumed := t0.Add(time.Minute)
+
+	// Open transcript turn in forAccept mode stays refused (calls markLooked, not finishOpenAccept).
+	openCalled, lookedCalled := false, false
+	DispatchRecoveredTurn(true, false, false, false, false, false, false, false,
+		[]proto.Item{{ID: "u1", Role: "user", Kind: proto.KindText, Text: "More work", TS: resumed}},
+		func() { openCalled = true }, func() { lookedCalled = true }, nil, nil, nil, nil, nil, nil, nil, nil)
+	if openCalled || !lookedCalled {
+		t.Fatalf("open transcript turn in forAccept: openCalled=%v lookedCalled=%v", openCalled, lookedCalled)
+	}
+
+	// settleRefused clears resumed_at and records durable recovery.
+	cleared, recovered := false, false
+	DispatchRecoveredTurn(false, true, false, false, false, false, false, false, nil,
+		nil, nil, func() { recovered = true }, nil, nil, nil,
+		func() int { return RecoveredSettleRefused },
+		func() { cleared = true }, nil, nil)
+	if !cleared || !recovered {
+		t.Fatalf("settleRefused: cleared=%v recovered=%v", cleared, recovered)
+	}
+
+	// ReconcileStoppedResumed evaluates reachAgents lazily only when guards pass.
+	reachedCalled := false
+	sendAfter := resumed.Add(5 * time.Second)
+	ReconcileStoppedResumed(resumed, "done", resumed.Add(2*time.Second), true, true, false, t0, true, false, false, false, false, &sendAfter, t0, nil,
+		func() (bool, bool) { reachedCalled = true; return false, true },
+		func() { t.Fatal("must not finish when send after resumed_at is unresolved") },
+		func() { t.Fatal("must not recover when send after resumed_at is unresolved") })
+	if reachedCalled {
+		t.Fatal("reachAgents must not be called when guards block reconciliation")
+	}
+}

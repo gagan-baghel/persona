@@ -226,19 +226,27 @@ func (ts *tasksState) firstClosedTurnLog(t *Todo, machine, session string, forma
 	return taskapp.TrackClosedTurnLog(&ts.closedTurnLogs, closedTurnLog{todo: t.ID, machine: machine, session: session, doneAt: t.DoneAt.UTC(), format: format}, maxClosedTurnLogs)
 }
 
+// taskWorking: one of the task's agents started a turn. The agent of a task the hub closed meanwhile (judged done,
+// accepted) works on it again — sent more by agent_send, which resumes a closed one, or by the user: the task is open
+// again first, as a change asked for on its "Please verify" card reopens it (#3457), so this turn is followed
+// (interrupted or done receipt, judgment) and the task shows in progress, not done (#5892). An accepted task opens
+// again only for what its conversation sent (closedTurnReopens; once the node took that send, the send opened it
+// already, agentSendNote.sent); any other turn leaves it closed, and its end makes nothing of it either (settleTurn
+// follows open tasks only). A turn that starts while such a send is still out waits for its answer (closedTurnHeld).
 func (s *Service) taskWorking(ctx context.Context, mid, sid string, row startRow) {
 	s.tasks.completionMu.Lock()
 	defer s.tasks.completionMu.Unlock()
 	t, ok := s.taskOf(ctx, mid, sid)
 	if ok && s.startBeforeTakenTurn(t.ID, mid, sid, row) {
+		// Listed before the turn it began ended, and handled after that end was taken up: no new stretch, which would
+		// put the judgment being made for that turn out of date and have it judged again (#13711).
 		s.logf("task %s: its agent %s/%s's start came after the turn it began was taken up: no new stretch", t.ID, mid, short(sid))
 		return
 	}
 	if ok && row.FromList && t.Supervision != nil {
 		if heard, _ := s.turnStartHeard(t.ID); !heard {
-			e, known := s.turnOf(ctx, t.ID)
-			if (known && e.Key != "" && e.State != turnBefore) || taskapp.ShouldMarkSupervisionResumed(t.Supervision.State, len(t.Supervision.Reviews), t.Supervision.Waits != nil) || t.Phase == assistantwire.TaskPhaseDone {
-				if items, read := s.lastTurnItems(ctx, mid, sid); read && roundbind.IsIdleCompactionListEdge(items, row.Rev, row.At, known && e.Machine == mid && e.Session == sid, e.Key, e.Rev) {
+			if e, known := s.turnOf(ctx, t.ID); (known && e.Key != "" && e.State != turnBefore) || taskapp.ShouldMarkSupervisionResumed(t.Supervision.State, len(t.Supervision.Reviews), t.Supervision.Waits != nil) || t.Phase == assistantwire.TaskPhaseDone {
+				if items, read := s.lastTurnItems(ctx, mid, sid); read && roundbind.IsIdleCompactionListEdge(items, row.At, known && e.Machine == mid && e.Session == sid, e.Key) {
 					return
 				}
 			}
@@ -249,11 +257,11 @@ func (s *Service) taskWorking(ctx context.Context, mid, sid string, row startRow
 		if !found {
 			return
 		}
-		s.loadSendsOut(ctx)
+		s.loadSendsOut(ctx) // the sends of more for it a manager before this one kept (tasks_sends_out.go)
 		switch s.closedTurnReopens(closed, mid, sid) {
 		case closedTurnHeld:
 			s.logf("task %s: accepted; its agent works again while more for it is being sent: held for that send's answer", closed.ID)
-			s.saveSendsOut(ctx)
+			s.saveSendsOut(ctx) // the hold too: after a restart, the turn is the task's (recoverSendsOut)
 			return
 		case closedTurnStays:
 			if s.shouldLogClosedTurn(closed, mid, sid, false) {
@@ -266,7 +274,7 @@ func (s *Service) taskWorking(ctx context.Context, mid, sid string, row startRow
 			return
 		}
 		if closed.DoneBy == db.DoneByReview {
-			s.sendsOpened(ctx, closed, mid, sid)
+			s.sendsOpened(ctx, closed, mid, sid) // the send it was opened for is done with
 		}
 		if t, ok = s.taskOf(ctx, mid, sid); !ok {
 			return

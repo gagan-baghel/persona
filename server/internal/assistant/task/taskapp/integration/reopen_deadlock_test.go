@@ -167,13 +167,21 @@ func setupReopenDeadlockEnv(t *testing.T, judgeReply string) (*assistant.Service
 	})
 	t.Cleanup(s.Close)
 
-	// Start a planned task so it has a real TaskBrief (with dispatch event and estimate).
+	todoID, sid := startPlannedReopenTask(t, s, "Fix supervision state machine", nil)
+	now := time.Now().UTC()
+	hub.setItems(sid, closedClaudeItems(now, "turn-1", "Round one complete.")...)
+	setBoxSessions(s, hub, boxSession(sid, proto.StatusIdle, proto.StateIdle, 10, now, nil))
+	return s, hub, database, todoID, sid
+}
+
+func startPlannedReopenTask(t *testing.T, s *assistant.Service, title string, existingIDs map[string]bool) (string, string) {
+	t.Helper()
 	res, err := runToolOn(t, s, "server", "main0001", "task_plan", map[string]any{
 		"tasks": []map[string]any{{
-			"title":          "Fix supervision state machine",
+			"title":          title,
 			"role":           "worker",
-			"goal":           "Fix the reopen deadlock and verify tests",
-			"prompt":         "Fix the reopen deadlock and verify tests",
+			"goal":           title,
+			"prompt":         title,
 			"machine":        "box",
 			"cwd":            "/code/app",
 			"workspace":      "none",
@@ -183,7 +191,7 @@ func setupReopenDeadlockEnv(t *testing.T, judgeReply string) (*assistant.Service
 		}},
 	})
 	if err != nil {
-		t.Fatalf("task_plan: %v (%s)", err, res)
+		t.Fatalf("task_plan(%s): %v (%s)", title, err, res)
 	}
 	if planID := cleanupPlanID.FindString(res); planID != "" {
 		code, body := resumeHTTPJSON(t, s, http.MethodPost, taskPlansPath+planID+"/start", map[string]any{})
@@ -192,7 +200,7 @@ func setupReopenDeadlockEnv(t *testing.T, judgeReply string) (*assistant.Service
 		}
 	}
 	var todoID, sid string
-	waitUntil(t, "planned task agent link", func() bool {
+	waitUntil(t, "planned task agent link: "+title, func() bool {
 		code, body := resumeHTTPJSON(t, s, http.MethodGet, "/api/v1/todos", nil)
 		if code != http.StatusOK {
 			return false
@@ -200,17 +208,57 @@ func setupReopenDeadlockEnv(t *testing.T, judgeReply string) (*assistant.Service
 		var list struct {
 			Todos []reopenTodoSnapshot `json:"todos"`
 		}
-		if json.Unmarshal(body, &list) != nil || len(list.Todos) != 1 || len(list.Todos[0].Agents) == 0 {
+		if json.Unmarshal(body, &list) != nil {
 			return false
 		}
-		todoID = list.Todos[0].ID
-		sid = list.Todos[0].Agents[0].SessionID
-		return todoID != "" && sid != ""
+		for _, td := range list.Todos {
+			if existingIDs[td.ID] || len(td.Agents) == 0 {
+				continue
+			}
+			todoID = td.ID
+			sid = td.Agents[0].SessionID
+			return todoID != "" && sid != ""
+		}
+		return false
 	})
+	return todoID, sid
+}
+
+type fleetDrainCanary struct {
+	todoID string
+	sid    string
+	rev    int64
+}
+
+func newFleetDrainCanary(t *testing.T, s *assistant.Service, hub *reopenDeadlockHub, mainTodoID string) *fleetDrainCanary {
+	t.Helper()
+	todoID, sid := startPlannedReopenTask(t, s, "Fleet queue drain canary", map[string]bool{mainTodoID: true})
+	c := &fleetDrainCanary{todoID: todoID, sid: sid, rev: 1}
 	now := time.Now().UTC()
-	hub.setItems(sid, closedClaudeItems(now, "turn-1", "Round one complete.")...)
-	setBoxSession(s, hub, sid, proto.StatusIdle, proto.StateIdle, 10, now, nil)
-	return s, hub, database, todoID, sid
+	hub.setItems(sid, closedClaudeItems(now, "canary-0", "Canary ready.")...)
+	return c
+}
+
+// drain queues a deterministic working edge on the canary session behind any prior box sessions.changed
+// events and waits until the canary todo observes phase=="working", proving the single FIFO fleet queue
+// has finished processing every earlier event on box.
+func (c *fleetDrainCanary) drain(t *testing.T, s *assistant.Service, hub *reopenDeadlockHub, mainSess proto.Session) {
+	t.Helper()
+	if _, err := runAgentToolOn(t, s, "box", c.sid, "report_to_supervisor", map[string]any{
+		"kind": "progress", "text": "canary reset", "phase": "done",
+	}); err != nil {
+		t.Fatalf("canary reset phase: %v", err)
+	}
+	now := time.Now().UTC()
+	c.rev++
+	setBoxSessions(s, hub, mainSess, boxSession(c.sid, proto.StatusIdle, proto.StateIdle, c.rev, now, nil))
+	c.rev++
+	setBoxSessions(s, hub, mainSess, boxSession(c.sid, proto.StatusWorking, proto.StateWorking, c.rev, now.Add(time.Millisecond), nil))
+	waitUntil(t, "fleet queue drained via canary", func() bool {
+		return readReopenTodo(t, s, c.todoID).Phase == "working"
+	})
+	c.rev++
+	setBoxSessions(s, hub, mainSess, boxSession(c.sid, proto.StatusIdle, proto.StateIdle, c.rev, now.Add(2*time.Millisecond), nil))
 }
 
 func closedClaudeItems(at time.Time, turnKey, reply string) []proto.Item {
@@ -221,22 +269,32 @@ func closedClaudeItems(at time.Time, turnKey, reply string) []proto.Item {
 	}
 }
 
-func setBoxSession(s *assistant.Service, hub *reopenDeadlockHub, sid, status, state string, rev int64, at time.Time, comp *proto.Compaction) {
-	sess := proto.Session{
+func boxSession(sid, status, state string, rev int64, at time.Time, comp *proto.Compaction) proto.Session {
+	return proto.Session{
 		SessionID: sid, MachineID: "box", Agent: "claude",
 		Status: status, State: state, Cwd: "/code/app",
 		Capabilities: &proto.SessionCapabilities{Read: true, Send: true},
 		UpdatedAt:    at, Rev: rev, Compaction: comp,
 	}
-	hub.setSessions("box", sess)
-	raw, _ := json.Marshal(map[string]any{"sessions": []proto.Session{sess}})
+}
+
+func setBoxSessions(s *assistant.Service, hub *reopenDeadlockHub, sessions ...proto.Session) {
+	hub.setSessions("box", sessions...)
+	raw, _ := json.Marshal(map[string]any{"sessions": sessions})
 	s.NodeEvent("box", "sessions.changed", raw)
 }
 
-// Root cause A: reopening an accepted task (by agent_send or PATCH {done:false}) clears
-// supervision.state off accepted so the reopened round's done report records a new completion
-// in brief.log, updates completion_reported_at, gets judged, and reaches pending_review.
-func TestReopenAfterAcceptedClearsStateAndRecordsBriefCompletion(t *testing.T) {
+func setBoxSession(s *assistant.Service, hub *reopenDeadlockHub, sid, status, state string, rev int64, at time.Time, comp *proto.Compaction) proto.Session {
+	sess := boxSession(sid, status, state, rev, at, comp)
+	setBoxSessions(s, hub, sess)
+	return sess
+}
+
+// Root cause A: reopening an accepted task (by agent_send or PATCH {done:false}) preserves
+// acceptanceStands until the new round is judged, while allowing the new round's done report
+// to append a completion to brief.log, advance completion_reported_at, be judged to pending_review,
+// and be accepted cleanly.
+func TestReopenAfterAcceptedRecordsBriefCompletionAndJudgesNewRound(t *testing.T) {
 	for _, via := range []string{"agent_send", "patch_reopen"} {
 		t.Run(via, func(t *testing.T) {
 			s, hub, _, todoID, sid := setupReopenDeadlockEnv(t, `{"verdict":"done","reason":"round 1 done"}`)
@@ -280,8 +338,9 @@ func TestReopenAfterAcceptedClearsStateAndRecordsBriefCompletion(t *testing.T) {
 			if reopened.DoneAt != nil || reopened.ReopenedAt == nil {
 				t.Fatalf("expected reopened open todo, got done_at=%v reopened_at=%v", reopened.DoneAt, reopened.ReopenedAt)
 			}
-			if reopened.Supervision.State != "" {
-				t.Fatalf("reopen left supervision.state=%q, want empty (off accepted)", reopened.Supervision.State)
+			// Prior acceptance stands until the new round is judged.
+			if reopened.Supervision.State != "accepted" {
+				t.Fatalf("reopen dropped standing accepted state: got %q, want accepted", reopened.Supervision.State)
 			}
 			if len(reopened.Supervision.Reviews) == 0 || reopened.Supervision.Reviews[len(reopened.Supervision.Reviews)-1].Verdict != "accepted" {
 				t.Fatalf("reopen lost prior accepted review history: %+v", reopened.Supervision.Reviews)
@@ -324,7 +383,7 @@ func TestReopenAfterAcceptedClearsStateAndRecordsBriefCompletion(t *testing.T) {
 
 // Root cause B: report_to_supervisor(done) on a resumed round closes the loop (judged or lifted
 // when the judge cannot run) when the Agent is stopped with no judgment pending/running, while
-// a genuinely running unjudged round still refuses task_review(accepted).
+// genuinely running work, open transcript turns, and newly delivered agent_send remain refused.
 func TestResumedDoneReportAndStoppedAgentDoNotDeadlockAccept(t *testing.T) {
 	t.Run("done_report_on_resumed_round_judges_and_accepts", func(t *testing.T) {
 		s, hub, _, todoID, sid := setupReopenDeadlockEnv(t, `{"verdict":"done","reason":"round 1 done"}`)
@@ -429,14 +488,57 @@ func TestResumedDoneReportAndStoppedAgentDoNotDeadlockAccept(t *testing.T) {
 			t.Fatalf("refused accept mutated running task: done_at=%v sup=%+v", cur.DoneAt, cur.Supervision)
 		}
 	})
+
+	t.Run("open_transcript_turn_and_delivered_send_stay_refused", func(t *testing.T) {
+		s, hub, _, todoID, sid := setupReopenDeadlockEnv(t, `{"verdict":"done","reason":"round 1 done"}`)
+		ctx := t.Context()
+		ref := assistant.SessionRef{MachineID: "box", SessionID: sid}
+
+		s.TurnStarted(ctx, ref)
+		runDoneCheck(t, s, todoID)
+
+		// Resumed round reported done, then a new user prompt opened in the transcript while row is still idle.
+		t2 := time.Now().UTC().Add(2 * time.Second)
+		s.TurnStarted(ctx, ref)
+		if _, err := runAgentToolOn(t, s, "box", sid, "report_to_supervisor", map[string]any{
+			"kind": "done", "text": "Resumed round done",
+		}); err != nil {
+			t.Fatalf("resumed report: %v", err)
+		}
+		openItems := append(closedClaudeItems(t2, "turn-2", "Resumed round done."),
+			proto.Item{ID: "u-open-3", Role: "user", Kind: proto.KindText, Text: "Wait, redo the iPad layout", TS: t2.Add(time.Second)},
+		)
+		hub.setItems(sid, openItems...)
+		setBoxSession(s, hub, sid, proto.StatusIdle, proto.StateIdle, 45, t2, nil)
+		if res, err := runToolOn(t, s, "server", "main0001", "task_review", map[string]any{
+			"todo_id": todoID, "verdict": "accepted", "note": "Over open turn", "checks": acceptChecks(),
+		}); err == nil || !strings.Contains(err.Error(), "new round of work") {
+			t.Fatalf("expected refusal while open transcript turn exists, got res=%q err=%v", res, err)
+		}
+
+		// Even with closed transcript, a newly delivered agent_send after resumed_at keeps refusal until next turn ends.
+		hub.setItems(sid, closedClaudeItems(t2, "turn-2", "Resumed round done.")...)
+		if _, err := runToolOn(t, s, "server", "main0001", "agent_send", map[string]any{
+			"machine": "box", "session_id": sid, "text": "One more change before accept",
+		}); err != nil {
+			t.Fatalf("agent_send: %v", err)
+		}
+		if res, err := runToolOn(t, s, "server", "main0001", "task_review", map[string]any{
+			"todo_id": todoID, "verdict": "accepted", "note": "Over delivered send", "checks": acceptChecks(),
+		}); err == nil || !strings.Contains(err.Error(), "new round of work") {
+			t.Fatalf("expected refusal while delivered agent_send has no subsequent turn end, got res=%q err=%v", res, err)
+		}
+	})
 }
 
 // Root cause C: automatic idle compaction (with no new user or supervisor input) does not bump
 // supervision.resumed_at, does not set runtime_phase to working, and does not start a new round.
-// Compaction during a real turn keeps today's working behavior.
+// Compaction during a real turn keeps today's working behavior, and an active Working row without
+// a standalone compaction flag still refuses task_review(accepted).
 func TestIdleCompactionDoesNotStartRoundOrBumpResumedAt(t *testing.T) {
 	t.Run("standalone_compaction_flag_from_node", func(t *testing.T) {
 		s, hub, _, todoID, sid := setupReopenDeadlockEnv(t, `{"verdict":"done","reason":"round 1 done"}`)
+		canary := newFleetDrainCanary(t, s, hub, todoID)
 		ctx := t.Context()
 		ref := assistant.SessionRef{MachineID: "box", SessionID: sid}
 
@@ -454,18 +556,20 @@ func TestIdleCompactionDoesNotStartRoundOrBumpResumedAt(t *testing.T) {
 
 		// Node reports Claude idle compaction: CompactionRunning, then CompactionDone with lagging spinner.
 		cStart := time.Now().UTC().Add(time.Second)
-		setBoxSession(s, hub, sid, proto.StatusWorking, proto.StateWorking, 15, cStart, &proto.Compaction{
+		sess := setBoxSession(s, hub, sid, proto.StatusWorking, proto.StateWorking, 15, cStart, &proto.Compaction{
 			State: proto.CompactionRunning, StartedAt: cStart,
 		})
+		canary.drain(t, s, hub, sess)
 		cEnd := cStart.Add(2 * time.Second)
-		setBoxSession(s, hub, sid, proto.StatusWorking, proto.StateWorking, 16, cEnd, &proto.Compaction{
+		sess = setBoxSession(s, hub, sid, proto.StatusWorking, proto.StateWorking, 16, cEnd, &proto.Compaction{
 			State: proto.CompactionDone, StartedAt: cStart, FinishedAt: &cEnd,
 		})
-		setBoxSession(s, hub, sid, proto.StatusIdle, proto.StateIdle, 16, cEnd.Add(time.Second), &proto.Compaction{
+		canary.drain(t, s, hub, sess)
+		sess = setBoxSession(s, hub, sid, proto.StatusIdle, proto.StateIdle, 16, cEnd.Add(time.Second), &proto.Compaction{
 			State: proto.CompactionDone, StartedAt: cStart, FinishedAt: &cEnd,
 		})
+		canary.drain(t, s, hub, sess)
 
-		// Wait briefly for inOrder queue drain via synchronous read after a no-op SessionsChanged.
 		after := readReopenTodo(t, s, todoID)
 		if after.Supervision.ResumedAt != nil {
 			t.Fatalf("idle compaction bumped supervision.resumed_at: %v", after.Supervision.ResumedAt)
@@ -480,6 +584,7 @@ func TestIdleCompactionDoesNotStartRoundOrBumpResumedAt(t *testing.T) {
 
 	t.Run("transcript_compact_boundary_without_compaction_flag", func(t *testing.T) {
 		s, hub, _, todoID, sid := setupReopenDeadlockEnv(t, `{"verdict":"done","reason":"round 1 done"}`)
+		canary := newFleetDrainCanary(t, s, hub, todoID)
 		ctx := t.Context()
 		ref := assistant.SessionRef{MachineID: "box", SessionID: sid}
 
@@ -499,22 +604,39 @@ func TestIdleCompactionDoesNotStartRoundOrBumpResumedAt(t *testing.T) {
 			return cur.Supervision != nil && cur.Supervision.State == "pending_review" && cur.Supervision.ResumedAt == nil
 		})
 
-		// Older node emits StatusWorking without Compaction flag, while transcript only gained
-		// compact_boundary + isCompactSummary after turn-1's turn_duration.
+		// Older node emits StatusWorking without Compaction flag while transcript only gained a recent
+		// compact_boundary + compact_summary after turn-1's turn_duration.
 		cAt := time.Now().UTC().Add(2 * time.Second)
 		compactItems := append(closedClaudeItems(t1, "turn-1", "Round 1 done."),
 			proto.Item{ID: "cb-1", Role: "system", Kind: proto.KindNotice, Text: transcript.CompactedNotice, Compact: &proto.Compact{Trigger: "auto"}, TS: cAt},
 			proto.Item{ID: "cs-1", Role: "system", Kind: proto.KindNotice, Text: transcript.CompactSummaryNotice, TS: cAt.Add(100 * time.Millisecond)},
 		)
 		hub.setItems(sid, compactItems...)
-		setBoxSession(s, hub, sid, proto.StatusWorking, proto.StateWorking, 18, cAt.Add(200*time.Millisecond), nil)
-		setBoxSession(s, hub, sid, proto.StatusIdle, proto.StateIdle, 18, cAt.Add(time.Second), nil)
+		workingRow := setBoxSession(s, hub, sid, proto.StatusWorking, proto.StateWorking, 18, cAt.Add(200*time.Millisecond), nil)
+		canary.drain(t, s, hub, workingRow)
 
-		// Drain inOrder by doing a real tool read; verify resumed_at and phase did not change.
+		// Must not bump resumed_at or set phase=working (fails on merge base).
+		during := readReopenTodo(t, s, todoID)
+		if during.Supervision.ResumedAt != nil {
+			t.Fatalf("idle compaction tail bumped supervision.resumed_at: %v", during.Supervision.ResumedAt)
+		}
+		if during.Phase == "working" {
+			t.Fatalf("idle compaction tail set runtime_phase to working")
+		}
+		// While the active row is still Working without a node Compaction flag, accept must stay refused (M1a).
+		if res, err := runToolOn(t, s, "server", "main0001", "task_review", map[string]any{
+			"todo_id": todoID, "verdict": "accepted", "note": "While row still working", "checks": acceptChecks(),
+		}); err == nil {
+			t.Fatalf("accept succeeded while active agent row was Working without Compaction flag: %s", res)
+		}
+
+		// Once the row returns to Idle, accept succeeds cleanly.
+		idleRow := setBoxSession(s, hub, sid, proto.StatusIdle, proto.StateIdle, 18, cAt.Add(time.Second), nil)
+		canary.drain(t, s, hub, idleRow)
 		if _, err := runToolOn(t, s, "server", "main0001", "task_review", map[string]any{
 			"todo_id": todoID, "verdict": "accepted", "note": "Accept unaffected by idle compaction", "checks": acceptChecks(),
 		}); err != nil {
-			t.Fatalf("idle compaction tail blocked accept: %v", err)
+			t.Fatalf("idle compaction tail blocked accept after idle: %v", err)
 		}
 	})
 
@@ -554,6 +676,7 @@ func TestIdleCompactionDoesNotStartRoundOrBumpResumedAt(t *testing.T) {
 // task_review(accepted) succeeds.
 func TestEndToEndAcceptedReopenIdleCompactionDoneReportAccept(t *testing.T) {
 	s, hub, _, todoID, sid := setupReopenDeadlockEnv(t, `{"verdict":"done","reason":"initial round done"}`)
+	canary := newFleetDrainCanary(t, s, hub, todoID)
 	ctx := t.Context()
 	ref := assistant.SessionRef{MachineID: "box", SessionID: sid}
 
@@ -582,14 +705,14 @@ func TestEndToEndAcceptedReopenIdleCompactionDoneReportAccept(t *testing.T) {
 		t.Fatalf("step 1 state = done_at=%v sup=%+v", cur.DoneAt, cur.Supervision)
 	}
 
-	// 2. Supervisor sends a follow-up via agent_send -> to-do reopens and supervision.state leaves accepted.
+	// 2. Supervisor sends a follow-up via agent_send -> to-do reopens while standing acceptance remains until judged.
 	if _, err := runToolOn(t, s, "server", "main0001", "agent_send", map[string]any{
 		"machine": "box", "session_id": sid, "text": "Please double-check the follow-up item",
 	}); err != nil {
 		t.Fatalf("step 2 agent_send: %v", err)
 	}
 	reopened := readReopenTodo(t, s, todoID)
-	if reopened.DoneAt != nil || reopened.ReopenedAt == nil || reopened.Supervision.State != "" {
+	if reopened.DoneAt != nil || reopened.ReopenedAt == nil || reopened.Supervision.State != "accepted" {
 		t.Fatalf("step 2 reopen = done_at=%v reopened_at=%v sup=%+v", reopened.DoneAt, reopened.ReopenedAt, reopened.Supervision)
 	}
 	// Initial follow-up finishes and leaves the task at rest (phase=done, resumed_at=nil).
@@ -625,13 +748,15 @@ func TestEndToEndAcceptedReopenIdleCompactionDoneReportAccept(t *testing.T) {
 		proto.Item{ID: "cs-idle", Role: "system", Kind: proto.KindNotice, Text: transcript.CompactSummaryNotice, TS: cStart.Add(100 * time.Millisecond)},
 	)
 	hub.setItems(sid, compactItems...)
-	setBoxSession(s, hub, sid, proto.StatusWorking, proto.StateWorking, 16, cStart, &proto.Compaction{
+	sess := setBoxSession(s, hub, sid, proto.StatusWorking, proto.StateWorking, 16, cStart, &proto.Compaction{
 		State: proto.CompactionRunning, StartedAt: cStart,
 	})
+	canary.drain(t, s, hub, sess)
 	cEnd := cStart.Add(time.Second)
-	setBoxSession(s, hub, sid, proto.StatusIdle, proto.StateIdle, 16, cEnd, &proto.Compaction{
+	sess = setBoxSession(s, hub, sid, proto.StatusIdle, proto.StateIdle, 16, cEnd, &proto.Compaction{
 		State: proto.CompactionDone, StartedAt: cStart, FinishedAt: &cEnd,
 	})
+	canary.drain(t, s, hub, sess)
 	afterCompact := readReopenTodo(t, s, todoID)
 	if afterCompact.Supervision.ResumedAt != nil {
 		t.Fatalf("step 3 idle compaction bumped resumed_at: %v", afterCompact.Supervision.ResumedAt)

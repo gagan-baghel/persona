@@ -108,13 +108,15 @@ func effectiveWorkFor(t Todo, work time.Time, worked bool) (time.Time, bool) {
 	if t.Supervision == nil {
 		return work, worked
 	}
-	var k string
-	var at time.Time
+	k, at := "", time.Time{}
 	if p := t.Supervision.Progress; p != nil {
 		k, at = p.Kind, p.At
 	}
 	return roundbind.EffectiveReopenedWork(t.ReopenedAt, work, worked, t.Supervision.ResumedAt, k, at)
 }
+
+// autoDoneSkip says why the hub would not judge t now: "" when it would. work is when one of its agents last started
+// a turn (worked false: not known, a hub restarted since).
 func autoDoneSkip(t Todo, work time.Time, worked bool) string {
 	work, worked = effectiveWorkFor(t, work, worked)
 	return taskapp.AutoDoneSkip(t.Origin, t.Cancelled(), t.DoneAt != nil, t.Supervision.state(t), t.ReopenedAt, work, worked)
@@ -503,14 +505,10 @@ func (s *Service) autoFinishTaskMode(t Todo, work time.Time, worked bool, immedi
 	s.tasks.turns.judging.Add(t.ID, 1) // the sweep leaves a turn alone while it is judged (resumeTurn)
 	defer s.tasks.turns.judging.Add(t.ID, -1)
 	defer s.judgingTurn(t.ID)() // another look at the same turn waits for this judgment (turnAgain)
-	work, worked = effectiveWorkFor(t, work, worked)
-	if !worked {
+	if work, worked = effectiveWorkFor(t, work, worked); !worked {
 		work = t.CreatedAt
 	}
-	if !s.taskCompletionCurrent(ctx, t, work) {
-		return
-	}
-	if recovery != nil && !s.failedJudgmentCurrent(ctx, t, *recovery) {
+	if !s.taskCompletionCurrent(ctx, t, work) || recovery != nil && !s.failedJudgmentCurrent(ctx, t, *recovery) {
 		return
 	}
 	if e, ok := s.turnOf(ctx, t.ID); ok && e.Work.Equal(work) && e.deferredAction() != nil {

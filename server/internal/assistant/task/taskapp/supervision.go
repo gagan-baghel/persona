@@ -151,7 +151,8 @@ func ApplySupervisedWorking(
 	resumedAt **time.Time,
 ) (changed, clearWait, endedPending bool) {
 	resumes := ShouldMarkSupervisionResumed(*state, reviewCount, hasWait)
-	clears := *state == reviewPendingState || *state == parkedState || *state == reviewTimedOutState || *state == reviewClosingState || *state == "accepted" || *state == "cancelled" || hasWait
+	clears := *state == reviewPendingState || *state == parkedState ||
+		*state == reviewTimedOutState || *state == reviewClosingState || hasWait
 	if !resumes && !clears {
 		return false, false, false
 	}
@@ -165,7 +166,7 @@ func ApplySupervisedWorking(
 	clearWait = hasWait
 	endedPending = *state == reviewPendingState
 	switch *state {
-	case reviewPendingState, parkedState, reviewTimedOutState, reviewClosingState, reviewNeedsUserState, "accepted", "cancelled":
+	case reviewPendingState, parkedState, reviewTimedOutState, reviewClosingState, reviewNeedsUserState:
 		*state = ""
 		if round > 0 {
 			*state = reviewReworkState

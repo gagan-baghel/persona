@@ -36,3 +36,30 @@ func TestCompactionTailNoticeAt(t *testing.T) {
 		t.Fatalf("compaction during an open real turn must not match: key=%q ok=%v", key, ok)
 	}
 }
+
+func TestHasOpenTurn(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	closedItems := []proto.Item{
+		{ID: "u1", Role: "user", Kind: proto.KindText, Text: "fix bug", TS: now.Add(-2 * time.Minute)},
+		{ID: "a1", Role: "assistant", Kind: proto.KindText, Text: "done", TS: now.Add(-time.Minute)},
+		{ID: "d1", Role: "system", Kind: "turn_duration", TS: now.Add(-50 * time.Second)},
+	}
+	if HasOpenTurn(nil) || HasOpenTurn(closedItems) {
+		t.Fatalf("empty or closed items must not report an open turn")
+	}
+	idleCompact := append(append([]proto.Item(nil), closedItems...),
+		proto.Item{ID: "c1", Role: "system", Kind: proto.KindNotice, Text: CompactedNotice, Compact: &proto.Compact{Trigger: "auto"}, TS: now},
+	)
+	if HasOpenTurn(idleCompact) {
+		t.Fatalf("compaction notice after closed turn must not report an open turn")
+	}
+	openPrompt := append(append([]proto.Item(nil), closedItems...),
+		proto.Item{ID: "u2", Role: "user", Kind: proto.KindText, Text: "Wait, redo the iPad layout", TS: now},
+	)
+	if !HasOpenTurn(openPrompt) {
+		t.Fatalf("user prompt after closed turn must report an open turn")
+	}
+	if !HasOpenTurn([]proto.Item{{ID: "t1", Role: "assistant", Kind: proto.KindToolUse, ToolName: "Bash", TS: now}}) {
+		t.Fatalf("tool use without turn_duration must report an open turn")
+	}
+}
