@@ -1333,10 +1333,11 @@ func (s *Service) watchTurn(ctx context.Context, t Todo, agents []proto.Session)
 		if p.Proven(c) && (!retrying || retry.look != lookOf(c)) || !taskAgentSettledIn(t, probe, probe[i]) || limitTakenUp(c, now) {
 			continue
 		}
-		if slices.ContainsFunc(b.doc.InboxEvents, func(e taskInboxEvent) bool {
-			return e.Todo == t.ID && e.Machine == c.MachineID && e.Session == c.SessionID
-		}) {
-			candidates = append(candidates, c)
+		for _, e := range b.doc.InboxEvents {
+			if e.Todo == t.ID && e.Machine == c.MachineID && e.Session == c.SessionID {
+				candidates = append(candidates, c)
+				break
+			}
 		}
 	}
 	e, known := b.doc.Turns[t.ID]
