@@ -31,11 +31,7 @@ import (
 const (
 	autopullIdleDirectionsKey          = autopull.IdleDirectionsKey
 	autopullReplenishIdleDirectionsKey = autopull.ReplenishIdleDirectionsKey
-	autopullReplenishStateKey          = autopull.ReplenishStateKey
 	autopullQuietHeldReason            = autopull.QuietHeldReason
-	autopullReplenishMarker            = autopull.ReplenishMarker
-	autopullDefaultDirectionCap        = autopull.DefaultDirectionCap
-	autopullMaxBookEntries             = autopull.MaxBookEntries
 	autopullMaxAncestorDepth           = autopull.MaxAncestorDepth
 )
 
